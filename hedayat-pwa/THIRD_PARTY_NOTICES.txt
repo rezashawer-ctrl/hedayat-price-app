@@ -1,0 +1,10 @@
+Third-party components shipped inside this app (all local, no CDN):
+
+- Tesseract.js 5.1.1 (Apache-2.0)            vendor/tesseract/tesseract.min.js, worker.min.js
+- Tesseract.js-core 5.1.1 (Apache-2.0)       vendor/tesseract/core/*.wasm.js
+- Tesseract Persian model "fas" (Apache-2.0) vendor/tesseract/lang/fas.traineddata  (tessdata_best_int, via @tesseract.js-data/fas 1.0.0)
+- jalaali-js 2.0.1 (MIT)                     vendor/jalaali.js  (see vendor/LICENSE-jalaali-js.txt)
+- Vazirmatn 33.0.3 (SIL OFL 1.1)             fonts/*.woff2     (see fonts/LICENSE-Vazirmatn-OFL.txt)
+
+The poster artwork (assets/poster-original.jpg) is the company's original image, extracted unchanged
+from the reference HTML file (SHA-256 of that reference file is in docs/README.md).

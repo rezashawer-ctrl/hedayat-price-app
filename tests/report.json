@@ -1,0 +1,137 @@
+{
+  "date": "2026-12-17T11:16:41.324Z",
+  "passed": 26,
+  "failed": 0,
+  "results": [
+    {
+      "name": "01 App opens in Chrome (Windows desktop), poster ready, no console errors",
+      "ok": true,
+      "detail": "title=\"به‌روزرسانی لیست قیمت هدایت\""
+    },
+    {
+      "name": "02 Service worker activates and precache completes (\"ready for offline\")",
+      "ok": true,
+      "detail": "hedayat-554c9cdb875e (33 files)"
+    },
+    {
+      "name": "03 Manifest + icons valid; Chrome reports no installability errors",
+      "ok": true,
+      "detail": "icons: 192x192:any, 512x512:any, 512x512:maskable"
+    },
+    {
+      "name": "04 Jalali date conversion is correct (known dates) and shown in Persian digits",
+      "ok": true,
+      "detail": "۱۴۰۵/۰۹/۲۶"
+    },
+    {
+      "name": "05 Date selects change the date on the poster text source",
+      "ok": true,
+      "detail": "۱۴۰۶/۱۲/۲۹"
+    },
+    {
+      "name": "06 Digit input: English / Arabic-Indic / Persian / junk all become clean Persian digits",
+      "ok": true,
+      "detail": "6 cases"
+    },
+    {
+      "name": "07 Render all 24 products: short/long/multi-digit/empty prices — inside capsules, no overlap",
+      "ok": true,
+      "detail": "original:23 short:24 long:24 mixed:15 empty:0"
+    },
+    {
+      "name": "08 Capsule cover is complete: no pixel of the old price survives (empty render == blank-capsule texture)",
+      "ok": true,
+      "detail": "0 dark pixels in 24 capsules"
+    },
+    {
+      "name": "09 JPG export: real download, correct size 1024x1503 (poster aspect), JPEG magic",
+      "ok": true,
+      "detail": "hedayat-price-1405-09-26.jpg 1024x1503 588KB"
+    },
+    {
+      "name": "10 PDF export: valid PDF, page = poster aspect, embeds the SAME JPEG bytes as the JPG file",
+      "ok": true,
+      "detail": "hedayat-price-1405-09-26.pdf page 768x1127.25pt, embedded image byte-identical to JPG"
+    },
+    {
+      "name": "11 Preview canvas == JPG pixels (same source), mean abs diff tiny",
+      "ok": true,
+      "detail": "mean channel diff 1.306 (JPEG q95 noise only)"
+    },
+    {
+      "name": "12 Share: Web Share API called with a JPEG File when supported",
+      "ok": true,
+      "detail": "{\"n\":1,\"type\":\"image/jpeg\",\"name\":\"hedayat-price-1405-09-26.jpg\",\"size\":602617}"
+    },
+    {
+      "name": "13 Share fallback: no Web Share support -> JPG is saved + guidance toast shown",
+      "ok": true,
+      "detail": "hedayat-price-1405-09-26.jpg"
+    },
+    {
+      "name": "14 Photo picker: accepts image/*, shows preview; rejects non-image",
+      "ok": true,
+      "detail": "PNG, JPEG, WebP preview OK; text file rejected"
+    },
+    {
+      "name": "15 OCR (online) on price sheet: 24/24 correct, NOT applied to poster until user confirms",
+      "ok": true,
+      "detail": "24/24 correct, state untouched before confirm"
+    },
+    {
+      "name": "16 OCR result can be corrected by hand, then confirmed -> form + poster updated",
+      "ok": true,
+      "detail": "row 1 edited to 777777, others from OCR"
+    },
+    {
+      "name": "17 OCR duplicate-product assignment is blocked with an error message",
+      "ok": true,
+      "detail": "برای «فیله سینه فله» بیش از یک ردیف انتخاب شده است؛ فقط یکی را نگه دارید."
+    },
+    {
+      "name": "18 AIRPLANE MODE: reload while offline -> app loads fully from cache, all assets same-origin",
+      "ok": true,
+      "detail": "reloaded offline, poster + font rendered"
+    },
+    {
+      "name": "19 AIRPLANE MODE: Persian OCR works offline (engine + fas model from cache)",
+      "ok": true,
+      "detail": "24/24 correct while offline"
+    },
+    {
+      "name": "20 AIRPLANE MODE: JPG + PDF export and edit still work offline",
+      "ok": true,
+      "detail": "hedayat-price-1405-09-26.jpg, hedayat-price-1405-09-26.pdf"
+    },
+    {
+      "name": "21 Navigating to an uncached page offline serves the offline fallback (no crash)",
+      "ok": true,
+      "detail": "offline.html cached"
+    },
+    {
+      "name": "22 No external/CDN requests at any time; privacy: no storage written (localStorage/IndexedDB/cookies)",
+      "ok": true,
+      "detail": "only same-origin requests; no browser storage used"
+    },
+    {
+      "name": "23 Console stayed free of errors for the whole desktop session",
+      "ok": true,
+      "detail": "0 offline-related network notices ignored"
+    },
+    {
+      "name": "24 Mobile layout: Android Chrome (Pixel 7 emulation)",
+      "ok": true,
+      "detail": "no horizontal overflow, tap targets >= 38px"
+    },
+    {
+      "name": "24 Mobile layout: iPhone 14 viewport (Chromium emulation, NOT real Safari)",
+      "ok": true,
+      "detail": "no horizontal overflow, tap targets >= 38px"
+    },
+    {
+      "name": "25 New version: update bar appears, accepting it activates new SW and deletes the OLD cache",
+      "ok": true,
+      "detail": "hedayat-554c9cdb875e replaced by hedayat-ba5d1a1a962a"
+    }
+  ]
+}
