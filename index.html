@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob: data:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<title>به‌روزرسانی لیست قیمت هدایت</title>
+<meta name="description" content="به‌روزرسانی آفلاین پوستر لیست قیمت زیبا مرغ هدایت دزفول">
+<meta name="theme-color" content="#07558c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="قیمت هدایت">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preload" href="fonts/Vazirmatn-Black.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-title">
+    <img src="icons/icon-192.png" alt="" width="44" height="44">
+    <div>
+      <h1>به‌روزرسانی لیست قیمت هدایت</h1>
+      <p>زیبا مرغ هدایت دزفول</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="offlineChip" class="chip chip-wait" role="status">در حال آماده‌سازی حالت آفلاین…</span>
+    <button id="installBtn" class="btn btn-gold" hidden>نصب برنامه</button>
+  </div>
+</header>
+
+<div id="iosHint" class="hint" hidden>
+  برای نصب روی iPhone: در Safari دکمه <b>Share</b> (مربع با فلش) را بزنید، سپس <b>Add to Home Screen</b> را انتخاب کنید.
+  <button id="iosHintClose" class="btn btn-ghost" type="button">بستن</button>
+</div>
+<div id="updateBar" class="hint hint-update" hidden>
+  نسخه جدید برنامه آماده است.
+  <button id="updateBtn" class="btn btn-gold" type="button">به‌روزرسانی</button>
+</div>
+
+<main class="layout">
+  <section class="col-preview">
+    <div class="card preview-card">
+      <canvas id="poster" aria-label="پیش‌نمایش پوستر قیمت"></canvas>
+      <p id="loadError" class="alert alert-error" hidden></p>
+      <div class="export-row">
+        <button id="btnJpg" class="btn btn-primary" type="button">دریافت JPG</button>
+        <button id="btnPdf" class="btn btn-primary" type="button">دریافت PDF</button>
+        <button id="btnShare" class="btn btn-gold" type="button">اشتراک‌گذاری</button>
+      </div>
+      <p class="note">پیش‌نمایش، JPG و PDF همگی از یک تصویر رندرشده ساخته می‌شوند و کاملاً یکسان‌اند.</p>
+    </div>
+  </section>
+
+  <section class="col-form">
+    <div class="card">
+      <h2>۱) عکس برگه قیمت <small>(اختیاری)</small></h2>
+      <p class="note">عکس را از گالری، Photos، Files (iPhone) یا File Manager (Android) انتخاب کنید. دوربین الزامی نیست. عکس فقط در حافظهٔ موقت همین دستگاه پردازش می‌شود و جایی ارسال یا ذخیره نمی‌شود.</p>
+      <div class="file-row">
+        <input id="fileInput" class="visually-hidden" type="file" accept="image/*">
+        <label for="fileInput" class="btn btn-secondary" id="fileLabel" tabindex="0" role="button">انتخاب عکس…</label>
+        <button id="ocrBtn" class="btn btn-primary" type="button" disabled>استخراج قیمت از عکس (OCR)</button>
+      </div>
+      <p id="fileName" class="note"></p>
+      <img id="photoPreview" class="photo" alt="پیش‌نمایش عکس انتخاب‌شده" hidden>
+      <div id="ocrProgress" class="progress" hidden><div id="ocrBar"></div><span id="ocrStatus"></span></div>
+      <p id="ocrError" class="alert alert-error" hidden></p>
+
+      <div id="ocrResult" hidden>
+        <h3>نتیجهٔ OCR — فقط پس از تأیید شما روی پوستر اعمال می‌شود</h3>
+        <p class="note">OCR فارسی ممکن است اشتباه کند. هر ردیف را بررسی و در صورت نیاز محصول و قیمت را اصلاح کنید؛ ردیف‌های بدون محصول نادیده گرفته می‌شوند.</p>
+        <div id="ocrRows" class="ocr-rows"></div>
+        <div class="row-actions">
+          <button id="ocrApply" class="btn btn-gold" type="button">تأیید و اعمال در فرم قیمت‌ها</button>
+          <button id="ocrSequential" class="btn btn-secondary" type="button">اختصاص ترتیبی ردیف‌ها به محصولات</button>
+          <button id="ocrRetry" class="btn btn-secondary" type="button">تشخیص دوباره (سیاه‌وسفید؛ برای جدول و خط‌دار)</button>
+        <button id="ocrDiscard" class="btn btn-ghost" type="button">نادیده گرفتن نتیجه</button>
+        </div>
+        <details><summary>متن خام OCR</summary><pre id="ocrRaw" dir="auto"></pre></details>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>۲) تاریخ شمسی</h2>
+      <div class="date-row">
+        <label>سال <select id="dateY"></select></label>
+        <label>ماه <select id="dateM"></select></label>
+        <label>روز <select id="dateD"></select></label>
+        <button id="dateToday" class="btn btn-secondary" type="button">امروز</button>
+      </div>
+      <p class="note">روی پوستر: <b id="dateShown"></b></p>
+    </div>
+
+    <div class="card">
+      <h2>۳) قیمت‌ها (تومان)</h2>
+      <p class="note">اعداد فارسی، عربی و انگلیسی پذیرفته می‌شوند و روی پوستر فارسی نمایش داده می‌شوند. کادر خالی = کادر طلایی خالی.</p>
+      <div id="priceFields" class="grid"></div>
+      <div class="row-actions">
+        <button id="resetOriginal" class="btn btn-secondary" type="button">بازگشت به قیمت‌های پوستر اصلی</button>
+        <button id="clearAll" class="btn btn-ghost" type="button">خالی‌کردن همهٔ قیمت‌ها</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
