@@ -32,7 +32,7 @@ node tests/e2e.mjs hedayat-pwa <مسیر پوشهٔ node_modules/playwright>
 ```powershell
 node tools/stamp-sw.mjs hedayat-pwa
 ```
-این دستور فهرست Cache و شمارهٔ نسخه (هش محتوا) را در `service-worker.js` به‌روز می‌کند تا کاربران نسخهٔ جدید را دریافت کنند.
+این دستور فهرست Cache و شمارهٔ نسخه (هش محتوا) را در `service-worker.js` به‌روز می‌کند تا کاربران نسخهٔ جدید را دریافت کنند. سپس فایل‌های برنامه را در ریشه (مسیر GitHub Pages) و `release/hedayat-pwa-publish/` با `hedayat-pwa/` هماهنگ کنید. پوشه‌های `samples/`، `training-data/`، `tests/fixtures/`، `tests/cells-out/` و `backup_original/` دادهٔ خصوصی یا محلی هستند و در `.gitignore` قرار دارند. پوشه‌های `tests/`، `tools/` و `docs/` بخشی از مخزن توسعه‌اند، در برنامه بارگذاری نمی‌شوند و در Service Worker پیش‌کش نمی‌شوند.
 
 ## انتشار روی HTTPS
 محتوای پوشهٔ `release/hedayat-pwa-publish` را همان‌طور که هست روی هر میزبان استاتیک HTTPS بگذارید (ریشهٔ دامنه یا زیرپوشه هر دو کار می‌کنند؛ همهٔ مسیرها نسبی‌اند). نیازی به تنظیم سرور نیست؛ فقط `manifest.webmanifest` بهتر است با نوع `application/manifest+json` سرو شود (اکثر میزبان‌ها خودکار این کار را می‌کنند).

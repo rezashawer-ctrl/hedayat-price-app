@@ -129,6 +129,31 @@ export async function recognize(file, onProgress = () => {}, mode = 'gray', psm 
   }
 }
 
+/**
+ * Reads many small single-line canvases (one per price cell) with the SAME offline Tesseract worker.
+ * Digits only (Persian digits are accepted too). Returns [{text, confidence}] in input order.
+ * Additive helper: recognize() above is unchanged.
+ */
+export async function recognizeCanvases(canvases, onProgress = () => {}) {
+  const worker = await getWorker();
+  await worker.setParameters({
+    tessedit_pageseg_mode: '7',
+    tessedit_char_whitelist: '0123456789۰۱۲۳۴۵۶۷۸۹',
+    preserve_interword_spaces: '0',
+  });
+  const out = [];
+  for (let i = 0; i < canvases.length; i++) {
+    onProgress({ status: 'recognizing text', progress: i / canvases.length });
+    if (!canvases[i]) { out.push({ text: '', confidence: 0 }); continue; }
+    try {
+      const { data } = await worker.recognize(canvases[i]);
+      out.push({ text: toLatinDigits((data.text || '').trim()).replace(/\D/g, ''), confidence: data.confidence ?? 0 });
+    } catch { out.push({ text: '', confidence: 0 }); }
+  }
+  await worker.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' }).catch(() => {});
+  return out;
+}
+
 function resetWorker() {
   const p = workerPromise;
   workerPromise = null;

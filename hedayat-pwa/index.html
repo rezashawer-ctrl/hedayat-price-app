@@ -69,6 +69,22 @@
       <div id="ocrProgress" class="progress" hidden><div id="ocrBar"></div><span id="ocrStatus"></span></div>
       <p id="ocrError" class="alert alert-error" hidden></p>
 
+      <div class="table-tool">
+        <h3>خواندن جدول ۲۴ قیمتی (۳ ستون × ۸ ردیف)</h3>
+        <p class="note">جدول در عکس پیدا و صاف می‌شود، ۲۴ خانهٔ قیمت بریده می‌شود و تصویر هر خانه کنار عدد پیشنهادی نمایش داده می‌شود. هیچ‌چیز بدون تأیید شما اعمال نمی‌شود.</p>
+        <div class="row-actions">
+          <button id="tableBtn" class="btn btn-primary" type="button" disabled>تشخیص جدول و برش ۲۴ خانه</button>
+        </div>
+        <div id="cellResult" hidden>
+          <p id="cellSummary" class="note"></p>
+          <div id="cellRows" class="cell-rows"></div>
+          <div class="row-actions">
+            <button id="cellApply" class="btn btn-gold" type="button">تأیید و اعمال در فرم قیمت‌ها</button>
+            <button id="cellDiscard" class="btn btn-ghost" type="button">نادیده گرفتن نتیجه</button>
+          </div>
+        </div>
+      </div>
+
       <div id="ocrResult" hidden>
         <h3>نتیجهٔ OCR — فقط پس از تأیید شما روی پوستر اعمال می‌شود</h3>
         <p class="note">OCR فارسی ممکن است اشتباه کند. هر ردیف را بررسی و در صورت نیاز محصول و قیمت را اصلاح کنید؛ ردیف‌های بدون محصول نادیده گرفته می‌شوند.</p>

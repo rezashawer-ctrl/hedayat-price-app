@@ -1,4 +1,4 @@
-import { PRODUCTS, ORIGINAL_PRICES } from './layout.js';
+﻿import { PRODUCTS, ORIGINAL_PRICES } from './layout.js';
 import { createRenderer } from './renderer.js';
 import { digitsOnly, toPersianDigits, toLatinDigits } from './digits.js';
 import { MONTHS, todayJalali, monthLength, formatJalali } from './jalali.js';
@@ -149,16 +149,16 @@ function onFilePicked(file) {
   $('ocrResult').hidden = true; show($('ocrError'), '');
   if (photoUrl) { URL.revokeObjectURL(photoUrl); photoUrl = null; }
   photoFile = null;
-  $('photoPreview').hidden = true; $('ocrBtn').disabled = true; show($('fileName'), '');
+  $('photoPreview').hidden = true; $('ocrBtn').disabled = true; $('tableBtn').disabled = true; $('cellResult').hidden = true; cellData = null; show($('fileName'), '');
   if (!file) return;
   if (file.type && !file.type.startsWith('image/')) { show($('ocrError'), 'فایل انتخاب‌شده تصویر نیست. JPEG، PNG یا WebP انتخاب کنید.'); return; }
   photoFile = file;
   photoUrl = URL.createObjectURL(file);
   const img = $('photoPreview');
-  img.onerror = () => { show($('ocrError'), 'این تصویر نمایش داده نمی‌شود؛ فرمت آن پشتیبانی نمی‌شود (JPEG/PNG/WebP).'); $('ocrBtn').disabled = true; };
+  img.onerror = () => { show($('ocrError'), 'این تصویر نمایش داده نمی‌شود؛ فرمت آن پشتیبانی نمی‌شود (JPEG/PNG/WebP).'); $('ocrBtn').disabled = true; $('tableBtn').disabled = true; };
   img.src = photoUrl; img.hidden = false;
   show($('fileName'), `${file.name} — ${(file.size / 1024).toFixed(0)} کیلوبایت`);
-  $('ocrBtn').disabled = false;
+  $('ocrBtn').disabled = false; $('tableBtn').disabled = false;
 }
 
 const STATUS_FA = {
@@ -245,6 +245,86 @@ function applyOcr() {
   toast(`${toPersianDigits(seen.size)} قیمت در فرم اعمال شد. پیش‌نمایش پوستر را بررسی کنید.`);
 }
 
+// ------------------------------------------------------------------ table -> 24 cells -> proposals
+let cellData = null;   // {cells:[{index, thumb, empty, ...}], rows:[{price, note, include}]}
+let sheetModule = null;
+
+function renderCellRows() {
+  const host = $('cellRows');
+  host.textContent = '';
+  cellData.cells.forEach((c, i) => {
+    const r = cellData.rows[i];
+    const box = document.createElement('div');
+    box.className = 'cell-row' + (c.empty ? ' is-empty' : '');
+    const head = document.createElement('div');
+    head.className = 'cell-head';
+    head.textContent = `${toPersianDigits(c.index + 1)} ـ ${PRODUCTS[c.index]}`;
+    const cv = document.createElement('canvas');          // the cropped cell, exactly what was read
+    cv.width = c.thumb.width; cv.height = c.thumb.height;
+    cv.getContext('2d').drawImage(c.thumb, 0, 0);
+    cv.setAttribute('role', 'img');
+    cv.setAttribute('aria-label', `تصویر خانهٔ قیمت ${PRODUCTS[c.index]}`);
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.inputMode = 'numeric'; inp.autocomplete = 'off';
+    inp.setAttribute('aria-label', `قیمت ${PRODUCTS[c.index]}`);
+    inp.placeholder = 'قیمت (تومان) — خالی = بدون تغییر';
+    inp.value = toPersianDigits(r.price);
+    inp.addEventListener('input', () => {                 // manual correction always possible
+      r.price = digitsOnly(inp.value).slice(0, 10);
+      inp.value = toPersianDigits(r.price);
+    });
+    box.append(head, cv, inp);
+    if (r.note) { const w = document.createElement('div'); w.className = 'warn'; w.textContent = r.note; box.append(w); }
+    host.append(box);
+  });
+}
+
+async function runTable() {
+  if (!photoFile) return;
+  const btn = $('tableBtn');
+  btn.disabled = true; show($('ocrError'), ''); $('cellResult').hidden = true;
+  const box = $('ocrProgress'), bar = $('ocrBar'), st = $('ocrStatus');
+  box.hidden = false; bar.style.width = '2%'; st.textContent = 'تشخیص جدول و برش خانه‌ها…';
+  try {
+    sheetModule ??= await import('./price-sheet.js');
+    const ext = await sheetModule.extractCells(photoFile);
+    cellData = { cells: ext.cells, rows: ext.cells.map(() => ({ price: '', note: '' })) };
+    window.__hedayat.cells = cellData;
+    // show the cropped cells immediately, then fill in proposals with the offline OCR engine
+    renderCellRows(); $('cellResult').hidden = false;
+    $('cellSummary').textContent = 'در حال خواندن اعداد…';
+    ocrModule ??= await import('./ocr.js');
+    window.__hedayat.ocr = ocrModule;
+    const props = await sheetModule.readCells(ext.cells, ocrModule, ({ status, progress }) => {
+      st.textContent = STATUS_FA[status] || status;
+      bar.style.width = `${Math.max(2, Math.round((progress || 0) * 100))}%`;
+    });
+    props.forEach((p, i) => { cellData.rows[i].price = p.price; cellData.rows[i].note = p.note; });
+    renderCellRows();
+    const filled = cellData.rows.filter((r) => r.price).length;
+    const empties = cellData.cells.filter((c) => c.empty).length;
+    $('cellSummary').textContent = `۲۴ خانه بریده شد؛ ${toPersianDigits(filled)} عدد پیشنهاد شد و ${toPersianDigits(empties)} خانه خالی/خط‌تیره است. هر عدد را با تصویر خانه مقایسه و در صورت نیاز اصلاح کنید.`;
+  } catch (e) {
+    show($('ocrError'), e && e.message ? e.message : String(e));
+  } finally {
+    box.hidden = true; btn.disabled = !photoFile;
+  }
+}
+
+function applyCells() {
+  if (!cellData) return;
+  let n = 0;
+  cellData.cells.forEach((c, i) => {
+    const r = cellData.rows[i];
+    if (!r.price) return;                                  // empty = leave the current value alone
+    state.prices[c.index] = r.price; priceInputs[c.index].value = toPersianDigits(r.price); n++;
+  });
+  if (!n) { show($('ocrError'), 'هیچ قیمتی برای اعمال وجود ندارد.'); return; }
+  show($('ocrError'), '');
+  scheduleRender();
+  toast(`${toPersianDigits(n)} قیمت در فرم اعمال شد. پیش‌نمایش پوستر را بررسی کنید.`);
+}
+
 // ------------------------------------------------------------------ PWA
 function setupPwa() {
   let updating = false;
@@ -296,6 +376,9 @@ async function init() {
   $('ocrBtn').addEventListener('click', () => runOcr('gray'));
   $('ocrRetry').addEventListener('click', () => runOcr('binary'));
   $('ocrApply').addEventListener('click', applyOcr);
+  $('tableBtn').addEventListener('click', runTable);
+  $('cellApply').addEventListener('click', applyCells);
+  $('cellDiscard').addEventListener('click', () => { cellData = null; $('cellResult').hidden = true; show($('ocrError'), ''); });
   $('ocrSequential').addEventListener('click', () => {
     ocrRows.forEach((r, i) => { r.product = i < PRODUCTS.length ? i : -1; });
     renderOcrRows();
@@ -319,3 +402,4 @@ async function init() {
   }
 }
 init();
+

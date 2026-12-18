@@ -1,0 +1,37 @@
+# ---------------------------------------------------------------------------
+# Hedayat Price App — .gitignore
+# Private data and local development output. Nothing here is deleted or moved;
+# these paths simply must not be committed/pushed to the public repository.
+# ---------------------------------------------------------------------------
+
+# Real photos of price sheets, derived crops and annotated copies (PRIVATE)
+samples/
+tests/fixtures/
+tests/cells-out/
+
+# Labelling tool data: sheet JSON, copied images, trash, split lock (PRIVATE)
+training-data/
+# The tool may be pointed at another folder; these names are common defaults.
+training_data/
+
+# Experimental handwritten-digit model (development only; not part of the public release)
+js/digit-model.js
+
+# Synthetic / generated test sheets and debug output (regenerable, not source)
+tests/synthetic/
+tests/dbg-*
+dbg.mjs
+tests/_dbg.mjs
+tests/_diag*.mjs
+
+# Previous-version backups kept locally (old releases remain in git history)
+backup_original/hedayat-pwa-v*/
+backup_original/hedayat-pwa-publish-v*/
+
+# Python / Node / OS / editor junk
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+Thumbs.db
+*.tmp
