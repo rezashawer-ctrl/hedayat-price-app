@@ -74,7 +74,8 @@ export function decideCellPrice({ text = '', confidence = 0, structure = {}, seg
   const completeStructure =
     structure.leading === 3 &&
     structure.comma === true &&
-    structure.tailZeros === 3;
+    structure.tailZeros === 3 &&
+    structure.separatorStatus === 'confirmed';
   const validOCR = /^\d{3}$/.test(digits);
   const confident = Number.isFinite(Number(confidence)) && Number(confidence) >= 65;
 
@@ -82,7 +83,7 @@ export function decideCellPrice({ text = '', confidence = 0, structure = {}, seg
     return { price: '', note: 'سه رقم ابتدایی با اطمینان کافی خوانده نشد؛ لطفاً قیمت را از روی تصویر وارد کنید.' };
   }
   if (!completeStructure) {
-    return { price: '', note: 'ساختار قیمت کامل نیست؛ باید سه رقم، جداکننده و دقیقاً سه صفر انتهایی تأیید شوند. بازبینی لازم است.' };
+    return { price: '', note: 'ساختار قیمت از روی تصویر به‌طور قطعی تأیید نشده است؛ جداکننده و صفرهای انتهایی باید دستی بازبینی شوند.' };
   }
   if (review) {
     return { price: '', note: 'قطعه‌بندی این خانه دارای هشدار است؛ پیشنهاد خودکار متوقف شد و بازبینی لازم است.' };
