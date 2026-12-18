@@ -168,7 +168,7 @@ export function segmentCell(cell, opts = {}) {
   for (let i = 0; i < bin.length; i++) bin[i] = data[i] < thr ? 1 : 0;
   const { labels, comps } = labelComponents(bin, w, h);
   const flags = new Set();
-  const out = (extra) => ({ flags: [...flags], needsReview: false, expectedFigures: null, figuresOk: true, parts: [], empty: true, emptyReason: '', structure: { digits: 0, zeros: 0, comma: false, tailZeros: 0, leading: 0 }, refH: 0, thr, ...extra });
+  const out = (extra) => ({ flags: [...flags], needsReview: false, expectedFigures: null, figuresOk: true, parts: [], empty: true, emptyReason: '', structure: { digits: 0, zeros: 0, comma: false, tailZeros: 0, leading: 0, separatorStatus: 'missing' }, refH: 0, thr, ...extra });
 
   // 1) drop specks and leftovers of the table rules
   const minCount = Math.max(5, w * h * 0.0005);
@@ -252,14 +252,19 @@ export function segmentCell(cell, opts = {}) {
   });
   // Marks after the last digit = [zeros of the figures] + comma + [tail zeros "000"].
   // The comma is the mark that hangs lowest (largest bottom edge); a zero dot sits at mid height.
+  let separatorStatus = tailIdx.length ? 'ambiguous' : 'missing';
   if (tailIdx.length) {
     let at = tailIdx.findIndex((i) => commaLike(parts[i]));
+    if (at >= 0) separatorStatus = 'heuristic';
     if (at < 0 && tailIdx.length >= 2) {
       const bots = tailIdx.map((i) => parts[i].y1), top = Math.max(...bots);
       const second = Math.max(...bots.filter((_, j) => j !== bots.indexOf(top)));
-      if (top >= second + 1) at = bots.indexOf(top);
+      if (top >= second + 1) { at = bots.indexOf(top); separatorStatus = 'inferred'; }
     }
-    if (at < 0) at = tailIdx.length >= 4 ? tailIdx.length - 4 : tailIdx.length >= 2 ? 0 : -1;
+    if (at < 0) {
+      at = tailIdx.length >= 4 ? tailIdx.length - 4 : tailIdx.length >= 2 ? 0 : -1;
+      if (at >= 0) separatorStatus = 'inferred';
+    }
     tailIdx.forEach((i, k) => { kinds[i] = at < 0 ? 'tail-mark' : k < at ? 'zero' : k === at ? 'comma' : 'tail-zero'; });
   }
 
@@ -291,7 +296,7 @@ export function segmentCell(cell, opts = {}) {
     parts: res, empty: false, emptyReason: '', refH, thr, flags: [...flags], expectedFigures: expected || null,
     figuresOk: !expected || leading === expected,
     needsReview: flags.has('count-mismatch') || flags.has('struck?') || flags.has('struck-line'),
-    structure: { digits: cnt('digit'), zeros: cnt('zero'), comma: cnt('comma') > 0, tailZeros: cnt('tail-zero'), leading },
+    structure: { digits: cnt('digit'), zeros: cnt('zero'), comma: cnt('comma') > 0, tailZeros: cnt('tail-zero'), leading, separatorStatus },
   };
 }
 
