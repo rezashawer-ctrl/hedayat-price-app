@@ -68,14 +68,14 @@ export async function extractCells(file, opts = {}) {
  * Fail closed: uncertain structure, segmentation flags, or weak OCR confidence => review.
  */
 export function decideCellPrice({ text = '', confidence = 0, structure = {}, segmentation = {} }) {
-  const digits = String(text).replace(/\\D/g, '');
+  const digits = String(text).replace(/\D/g, '');
   const flags = Array.isArray(segmentation.flags) ? segmentation.flags : [];
   const review = segmentation.needsReview === true || flags.length > 0;
   const completeStructure =
     structure.leading === 3 &&
     structure.comma === true &&
     structure.tailZeros === 3;
-  const validOCR = /^\\d{3}$/.test(digits);
+  const validOCR = /^\d{3}$/.test(digits);
   const confident = Number.isFinite(Number(confidence)) && Number(confidence) >= 65;
 
   if (!validOCR) {
