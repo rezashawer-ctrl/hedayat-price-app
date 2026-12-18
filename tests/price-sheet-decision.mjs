@@ -29,4 +29,4 @@ assert.equal(decide({ text: '7020' }).price, '');
 assert.equal(decide({ segmentation: { needsReview: true, flags: [] } }).price, '');
 assert.equal(decide({ segmentation: { needsReview: false, flags: ['split-glued'] } }).price, '');
 
-console.log('price-sheet-decision: 12 assertions passed');
+console.log('price-sheet-decision: 13 assertions passed');
