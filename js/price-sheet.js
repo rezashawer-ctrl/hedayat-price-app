@@ -63,31 +63,57 @@ export async function extractCells(file, opts = {}) {
 }
 
 /**
- * Step 2: proposes a price for every cell using the offline Tesseract worker on the cleaned figures.
- * The expected written form in the company sheet is "three figures + ,000" (e.g. ۷۰۲,۰۰۰): when exactly
- * three figures were read and the cell shows the comma + three marks, ×1000 is applied and flagged.
- * Anything else is passed through unchanged with a warning so the user decides.
+ * Decide whether a segmented cell is safe to propose as a complete price.
+ * The expected handwriting is exactly 3 leading figures + separator + 3 tail zeros.
+ * Fail closed: uncertain structure, segmentation flags, or weak OCR confidence => review.
+ */
+export function decideCellPrice({ text = '', confidence = 0, structure = {}, segmentation = {} }) {
+  const digits = String(text).replace(/\\D/g, '');
+  const flags = Array.isArray(segmentation.flags) ? segmentation.flags : [];
+  const review = segmentation.needsReview === true || flags.length > 0;
+  const completeStructure =
+    structure.leading === 3 &&
+    structure.comma === true &&
+    structure.tailZeros === 3;
+  const validOCR = /^\\d{3}$/.test(digits);
+  const confident = Number.isFinite(Number(confidence)) && Number(confidence) >= 65;
+
+  if (!validOCR) {
+    return { price: '', note: 'سه رقم ابتدایی با اطمینان کافی خوانده نشد؛ لطفاً قیمت را از روی تصویر وارد کنید.' };
+  }
+  if (!completeStructure) {
+    return { price: '', note: 'ساختار قیمت کامل نیست؛ باید سه رقم، جداکننده و دقیقاً سه صفر انتهایی تأیید شوند. بازبینی لازم است.' };
+  }
+  if (review) {
+    return { price: '', note: 'قطعه‌بندی این خانه دارای هشدار است؛ پیشنهاد خودکار متوقف شد و بازبینی لازم است.' };
+  }
+  if (!confident) {
+    return { price: '', note: 'اطمینان OCR کمتر از حد مجاز است؛ قیمت به‌صورت خودکار پیشنهاد نشد.' };
+  }
+  return { price: digits + '000', note: 'ساختار کامل و خوانش سه رقم تأیید شد؛ قیمت پیشنهادی را با تصویر مقایسه کنید.' };
+}
+
+/**
+ * Step 2: proposes a price for every cell using the offline Tesseract worker.
+ * Incomplete or uncertain prices are never expanded to thousands automatically.
  */
 export async function readCells(cells, ocrModule, onProgress = () => {}) {
   const jobs = cells.map((c) => (c.empty ? null : leadingImage(c.image, c.seg)));
   const canv = jobs.map((j) => (j ? readerCanvas(j) : null));
   const read = await ocrModule.recognizeCanvases(canv, onProgress);
   return cells.map((c, i) => {
-    const r = read[i];
-    const st = c.structure;
-    let price = '', note = '';
+    const r = read[i] || { text: '', confidence: 0 };
+    let decision = { price: '', note: '' };
     if (c.empty) {
-      note = c.emptyReason === 'dash' ? 'در عکس خط تیره یا خالی است؛ قیمتی ثبت نشد.' : 'خانه خالی است.';
-    } else if (!r.text) {
-      note = 'عدد خوانده نشد؛ لطفاً با نگاه به تصویر خانه وارد کنید.';
-    } else if (r.text.length === 3 && st.comma && st.tailZeros >= 2) {
-      price = r.text + '000';
-      note = 'رقم‌ها خوانده شد و «،۰۰۰» اضافه شد؛ با تصویر خانه مقایسه کنید.';
+      decision.note = c.emptyReason === 'dash' ? 'در عکس خط تیره یا خالی است؛ قیمتی ثبت نشد.' : 'خانه خالی است.';
     } else {
-      price = r.text;
-      note = `تعداد رقم‌های خوانده‌شده (${r.text.length}) با شکل نوشته‌شده (${st.leading} رقم) نمی‌خواند؛ بررسی کنید.`;
+      decision = decideCellPrice({
+        text: r.text,
+        confidence: r.confidence,
+        structure: c.structure,
+        segmentation: c.seg,
+      });
     }
-    if (price && st.leading && r.text.length && r.text.length !== st.leading) note = `تعداد رقم‌ها نامطمئن است (تصویر ${st.leading}، خوانده‌شده ${r.text.length})؛ بررسی کنید.`;
-    return { index: c.index, price, note, confidence: r.confidence, raw: r.text };
+    return { index: c.index, price: decision.price, note: decision.note, confidence: r.confidence, raw: r.text || '' };
   });
 }
