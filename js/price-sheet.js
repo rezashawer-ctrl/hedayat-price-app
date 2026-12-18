@@ -4,6 +4,8 @@
 // shows each cell's crop next to the proposal and the user confirms/corrects before anything is applied.
 import { grayFromCanvas, rectifyTable } from './table-detect.js';
 import { extractPriceCells, leadingImage } from './cell-cut.js';
+import { toLatinDigits } from './digits.js';
+import { validatePriceSubmission } from './price-validation.js';
 
 const MAX_DECODE = 2400;
 
@@ -67,31 +69,36 @@ export async function extractCells(file, opts = {}) {
  * The expected handwriting is exactly 3 leading figures + separator + 3 tail zeros.
  * Fail closed: uncertain structure, segmentation flags, or weak OCR confidence => review.
  */
-export function decideCellPrice({ text = '', confidence = 0, structure = {}, segmentation = {} }) {
-  const digits = String(text).replace(/\D/g, '');
+export function decideCellPrice({ text = '', confidence, structure = {}, segmentation = {}, confirmation = {} }) {
+  // Do not sanitize arbitrary OCR text into digits: x7-0x2 is not 702.
+  const digits = toLatinDigits(text).trim();
   const flags = Array.isArray(segmentation.flags) ? segmentation.flags : [];
   const review = segmentation.needsReview === true || flags.length > 0;
-  const completeStructure =
-    structure.leading === 3 &&
-    structure.comma === true &&
-    structure.tailZeros === 3 &&
-    structure.separatorStatus === 'confirmed';
+  const completeStructure = structure.leading === 3 && structure.comma === true && structure.tailZeros === 3;
   const validOCR = /^\d{3}$/.test(digits);
-  const confident = Number.isFinite(Number(confidence)) && Number(confidence) >= 65;
+  const evidence = confirmation.evidence || {
+    imageReviewed: confirmation.imageReviewed === true,
+    separator: confirmation.separatorConfirmed === true ? 'confirmed' : 'missing',
+    tailZeros: confirmation.tailZerosConfirmed === true ? 'confirmed' : 'missing',
+  };
 
   if (!validOCR) {
     return { price: '', note: 'سه رقم ابتدایی با اطمینان کافی خوانده نشد؛ لطفاً قیمت را از روی تصویر وارد کنید.' };
   }
   if (!completeStructure) {
-    return { price: '', note: 'ساختار قیمت از روی تصویر به‌طور قطعی تأیید نشده است؛ جداکننده و صفرهای انتهایی باید دستی بازبینی شوند.' };
+    return { price: '', note: 'ساختار قیمت کامل نیست؛ جداکننده و دقیقاً سه صفر انتهایی باید از روی تصویر بازبینی شوند.' };
   }
   if (review) {
     return { price: '', note: 'قطعه‌بندی این خانه دارای هشدار است؛ پیشنهاد خودکار متوقف شد و بازبینی لازم است.' };
   }
-  if (!confident) {
-    return { price: '', note: 'اطمینان OCR کمتر از حد مجاز است؛ قیمت به‌صورت خودکار پیشنهاد نشد.' };
-  }
-  return { price: digits + '000', note: 'ساختار کامل و خوانش سه رقم تأیید شد؛ قیمت پیشنهادی را با تصویر مقایسه کنید.' };
+  const check = validatePriceSubmission({
+    value: digits + '000', source: 'ocr', stage: 'proposal', kind: 'cell', confidence,
+    reviewResolved: confirmation.reviewResolved === true,
+    evidence,
+  });
+  return check.ok
+    ? { price: check.price, note: 'خوانش سه رقم و بازبینی تصویر تأیید شد؛ پیش از اعمال، قیمت را با تصویر مقایسه کنید.' }
+    : { price: '', note: check.note };
 }
 
 /**
@@ -113,8 +120,14 @@ export async function readCells(cells, ocrModule, onProgress = () => {}) {
         confidence: r.confidence,
         structure: c.structure,
         segmentation: c.seg,
+        confirmation: c.confirmation || {},
       });
     }
-    return { index: c.index, price: decision.price, note: decision.note, confidence: r.confidence, raw: r.text || '' };
+    return {
+      index: c.index, price: decision.price, note: decision.note,
+      confidence: r.confidence, raw: r.text || '', source: 'ocr',
+      structure: c.structure || {}, segmentation: c.seg || {},
+      reviewResolved: false, evidence: {},
+    };
   });
 }

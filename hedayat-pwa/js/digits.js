@@ -22,9 +22,15 @@ export function digitsOnly(s) {
   return toLatinDigits(s).replace(/[^0-9]/g, '');
 }
 
-/** "702000" -> "۷۰۲.۰۰۰" (thousands separated by dots, exactly like the printed poster). */
+/**
+ * "702000" -> "۷۰۲.۰۰۰" (thousands separated by dots, exactly like the printed poster).
+ * Rendering is not a validation bypass: malformed/grouped input is not silently
+ * stripped into a different number. Callers must store canonical digits first.
+ */
 export function formatPrice(raw) {
-  const d = digitsOnly(raw).replace(/^0+(?=\d)/, '');
+  const latin = toLatinDigits(raw).trim();
+  if (!/^\d*$/.test(latin)) return '';
+  const d = latin.replace(/^0+(?=\d)/, '');
   if (!d) return '';
   return toPersianDigits(d.replace(/\B(?=(\d{3})+(?!\d))/g, '.'));
 }

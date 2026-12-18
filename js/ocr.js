@@ -2,6 +2,7 @@
 // inside this app (vendor/tesseract). Nothing is fetched from a CDN and no image leaves the device.
 import { toLatinDigits } from './digits.js';
 import { PRODUCTS } from './layout.js';
+import { normalizeOcrPrice, validatePriceSubmission } from './price-validation.js';
 
 const BASE = new URL('../vendor/tesseract/', import.meta.url).href;
 let tesseractPromise = null;
@@ -147,7 +148,9 @@ export async function recognizeCanvases(canvases, onProgress = () => {}) {
     if (!canvases[i]) { out.push({ text: '', confidence: 0 }); continue; }
     try {
       const { data } = await worker.recognize(canvases[i]);
-      out.push({ text: toLatinDigits((data.text || '').trim()).replace(/\D/g, ''), confidence: data.confidence ?? 0 });
+      // Keep the OCR token intact for the shared validator. Stripping non-digits
+      // here could turn junk or a malformed separator into a valid price.
+      out.push({ text: toLatinDigits((data.text || '').trim()), confidence: data.confidence ?? 0 });
     } catch { out.push({ text: '', confidence: 0 }); }
   }
   await worker.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' }).catch(() => {});
@@ -201,23 +204,50 @@ function similarity(lineTokens, prodTokens) {
   return (2 * matched) / (lineTokens.length + prodTokens.length);
 }
 
-/** Finds the price in a line. Returns {digits, note} or null. */
+function numericToken(token) {
+  // Tesseract often attaches the currency unit to the amount. Only this known
+  // unit is removable; arbitrary adjacent letters remain invalid.
+  return toLatinDigits(token).trim().replace(/(?:تومان|تومن)$/, '').trim();
+}
+
+function parsePriceToken(token) {
+  const raw = numericToken(token);
+  if (!raw || !/^[0-9.,٬،٫\s\-/]+$/.test(raw)) return null;
+  let digits = raw;
+  if (!/^\d+$/.test(raw)) {
+    // Spaces are accepted only as an explicit three-digit grouping. A sequence
+    // such as "298 000 00" is rejected as a whole, never truncated to 298000.
+    const spaced = /^(\d{1,3})(?: (\d{3})){1,2}$/.exec(raw);
+    const grouped = /^(\d{1,3})([.,٬،٫])(\d{3})(?:\2(\d{3}))?$/.exec(raw);
+    if (spaced) digits = raw.replace(/ /g, '');
+    else if (grouped) digits = grouped[1] + grouped[3] + (grouped[4] || '');
+    else return null;
+  }
+  return normalizeOcrPrice(digits);
+}
+
+/** Finds one unambiguous, complete price in a line. Returns {digits, note} or null. */
 export function extractPrice(text) {
   const t = toLatinDigits(text)
-    .replace(/\d{2,4}\s*[/\-.]\s*\d{1,2}\s*[/\-.]\s*\d{1,4}/g, ' ')                 // dates like 1405/09/26
-    .replace(/\d+\s*(?:کیلوگرمی|کیلوگرم|کیلویی|کیلو|گرمی|گرم|عددی|بسته)/g, ' ');   // weights/pack sizes in product names
-  // Never infer missing thousands from a 3-digit OCR fragment. Only accept an
-  // explicitly read 6-9 digit amount; short or malformed fragments require manual entry.
-  const re = /(?<!\d)(?:\d{1,3}(?:\s?[.,٫٬،/]\s?\d{3})+|\d{6,9})(?!\d)/g;
-  let best = null;
-  for (const m of t.matchAll(re)) {
-    const digits = m[0].replace(/\D/g, '');
-    if (digits.length < 6 || digits.length > 9) continue;
-    if (!best || digits.length > best.digits.length) best = { digits };
+    .replace(/\d+\s*(?:کیلوگرمی|کیلوگرم|کیلویی|کیلو|گرمی|گرم|عددی|بسته)/g, ' '); // weights/pack sizes
+  // Validate maximal numeric tokens, not substrings. Thus abc298000xyz,
+  // 298,000abc, 298,000,00 and 298,000/ cannot yield a partial valid price.
+  const words = t.split(/\s+/).filter(Boolean);
+  const candidates = [];
+  for (let i = 0; i < words.length;) {
+    const numeric = /^[0-9.,٬،٫\-/]+$/.test(numericToken(words[i]));
+    if (!numeric) { i++; continue; }
+    let end = i + 1;
+    while (end < words.length && /^[0-9.,٬،٫\-/]+$/.test(numericToken(words[end]))) end++;
+    const value = parsePriceToken(words.slice(i, end).join(' '));
+    if (value) candidates.push(value);
+    i = end;
   }
-  if (!best) return null;
+  // Multiple numeric amounts in one OCR line are ambiguous; do not guess which
+  // one belongs to the product. Dates and short fragments simply yield no candidate.
+  if (candidates.length !== 1) return null;
   return {
-    digits: best.digits,
+    digits: candidates[0],
     note: 'عدد کامل از متن OCR استخراج شد؛ پیش از اعمال، رقم‌ها را با تصویر تطبیق دهید.',
   };
 }
@@ -231,13 +261,20 @@ export function proposeRows(lines) {
   for (const l of lines) {
     const p = extractPrice(l.text);
     if (!p) continue;
-    const confidence = Number(l.confidence);
-    const confident = Number.isFinite(confidence) && confidence >= 65;
+    const check = validatePriceSubmission({
+      value: p.digits,
+      source: 'ocr',
+      stage: 'proposal',
+      confidence: l.confidence,
+    });
     rows.push({
       lineText: l.text,
-      price: confident ? p.digits : '',
-      note: confident ? p.note : 'اطمینان OCR پایین یا نامعتبر است؛ قیمت را از روی تصویر دستی وارد کنید.',
+      price: check.ok ? check.price : '',
+      note: check.ok ? p.note : check.note,
       confidence: l.confidence,
+      source: 'ocr',
+      reviewResolved: false,
+      evidence: {},
       product: -1,
       score: 0,
     });

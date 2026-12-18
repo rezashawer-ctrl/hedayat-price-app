@@ -1,4 +1,4 @@
-﻿// Cuts the 24 price cells out of a rectified (perspective-corrected, illumination-normalised) table
+// Cuts the 24 price cells out of a rectified (perspective-corrected, illumination-normalised) table
 // and splits every cell into digit candidates. Pure functions on {width,height,data} grayscale images.
 //
 // Layout (per the user's sample): 3 vertical sections side by side, 8 rows each, 24 products:
@@ -168,7 +168,7 @@ export function segmentCell(cell, opts = {}) {
   for (let i = 0; i < bin.length; i++) bin[i] = data[i] < thr ? 1 : 0;
   const { labels, comps } = labelComponents(bin, w, h);
   const flags = new Set();
-  const out = (extra) => ({ flags: [...flags], needsReview: false, expectedFigures: null, figuresOk: true, parts: [], empty: true, emptyReason: '', structure: { digits: 0, zeros: 0, comma: false, tailZeros: 0, leading: 0, separatorStatus: 'missing' }, refH: 0, thr, ...extra });
+  const out = (extra) => ({ flags: [...flags], needsReview: false, expectedFigures: null, figuresOk: true, parts: [], empty: true, emptyReason: '', structure: { digits: 0, zeros: 0, comma: false, tailZeros: 0, leading: 0, separatorStatus: 'missing', tailZerosStatus: 'missing' }, refH: 0, thr, ...extra });
 
   // 1) drop specks and leftovers of the table rules
   const minCount = Math.max(5, w * h * 0.0005);
@@ -292,11 +292,32 @@ export function segmentCell(cell, opts = {}) {
   const cnt = (k) => seq.filter((x) => x.kind === k).length;
   const leading = cnt('digit') + cnt('zero');
   if (expected && leading !== expected) flags.add('count-mismatch');
+
+  // Conservative review flags for structures that can look numerically
+  // plausible while actually being connected/broken marks or a guessed rule.
+  // They are intentionally not repairs: a human must inspect the crop.
+  const tailParts = seq.filter((x) => x.kind === 'tail-zero').map((x) => x.p);
+  const commaParts = seq.filter((x) => x.kind === 'comma').map((x) => x.p);
+  if (cnt('tail-zero') !== 3) flags.add('tail-count-mismatch');
+  if (tailParts.length) {
+    const widths = tailParts.map(pw).sort((a, b) => a - b);
+    const typical = median(widths);
+    if (Math.max(...widths) > Math.max(2 * typical, refH * 0.7)) flags.add('connected-tail');
+  }
+  if (commaParts.some((p) => pw(p) > refH * 0.35 || ph(p) > refH * 0.3)) flags.add('separator-shape');
+  if (separatorStatus !== 'heuristic') flags.add('separator-unconfirmed');
+  const tailReview = flags.has('tail-count-mismatch') || flags.has('connected-tail');
   return {
     parts: res, empty: false, emptyReason: '', refH, thr, flags: [...flags], expectedFigures: expected || null,
     figuresOk: !expected || leading === expected,
-    needsReview: flags.has('count-mismatch') || flags.has('struck?') || flags.has('struck-line'),
-    structure: { digits: cnt('digit'), zeros: cnt('zero'), comma: cnt('comma') > 0, tailZeros: cnt('tail-zero'), leading, separatorStatus },
+    needsReview: flags.size > 0,
+    structure: {
+      digits: cnt('digit'), zeros: cnt('zero'), comma: cnt('comma') > 0,
+      tailZeros: cnt('tail-zero'), leading, separatorStatus,
+      // Counts/geometry are hints only. Only the human review UI may later
+      // attach separate confirmed evidence; this producer never says confirmed.
+      tailZerosStatus: tailReview ? 'ambiguous' : (cnt('tail-zero') === 3 ? 'heuristic' : (tailIdx.length ? 'ambiguous' : 'missing')),
+    },
   };
 }
 
@@ -352,6 +373,7 @@ function finish(parts, labels, w, kinds) {
     kind: Array.isArray(kinds) ? kinds[i] : kinds, glued: !!p.glued,
     bin28: toBin28(labels, w, p),
     _part: p,
+    _labels: labels,
   }));
 }
 
@@ -380,17 +402,24 @@ function toBin28(labels, w, p) {
  */
 export function leadingImage(cell, seg, pad = 8) {
   const keep = seg.parts.filter((p) => p.kind === 'digit' || p.kind === 'zero');
-  if (!keep.length) return null;
+  if (!keep.length || keep.some((p) => !p._part || !p._labels)) return null;
   const x0 = Math.min(...keep.map((p) => p.x0)), x1 = Math.max(...keep.map((p) => p.x1));
   const y0 = Math.min(...keep.map((p) => p.y0)), y1 = Math.max(...keep.map((p) => p.y1));
   const w = x1 - x0 + 1 + 2 * pad, h = y1 - y0 + 1 + 2 * pad;
   const out = new Uint8ClampedArray(w * h).fill(255);
-  // pixels inside the bounding boxes of kept parts, only where the piece's own mask is set
+  // Copy only the selected component mask, not its whole bounding box. The
+  // latter can leak a separator, a table rule, or a neighbouring digit into OCR.
   const { width: cw, data } = cell;
-  let lo = 255; for (const p of keep) for (let y = p.y0; y <= p.y1; y++) for (let x = p.x0; x <= p.x1; x++) lo = Math.min(lo, data[y * cw + x]);
+  const contains = (p, x, y) => x >= p._part.cx0 && x <= p._part.cx1 &&
+    p._part.ids.has(p._labels[y * cw + x]);
+  let lo = 255;
+  for (const p of keep) for (let y = p.y0; y <= p.y1; y++) for (let x = p.x0; x <= p.x1; x++) {
+    if (contains(p, x, y)) lo = Math.min(lo, data[y * cw + x]);
+  }
   const span = Math.max(40, seg.thr - lo);
   for (const p of keep) {
     for (let y = p.y0; y <= p.y1; y++) for (let x = p.x0; x <= p.x1; x++) {
+      if (!contains(p, x, y)) continue;
       const g = data[y * cw + x];
       const v = Math.max(0, Math.min(255, ((g - lo) * 255) / span));
       const o = (y - y0 + pad) * w + (x - x0 + pad);

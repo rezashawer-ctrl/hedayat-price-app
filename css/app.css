@@ -60,3 +60,7 @@ pre{white-space:pre-wrap;background:#f3f6f9;border-radius:8px;padding:8px;font-s
 .cell-row .cell-head{font-size:12px;color:#33414c;margin-bottom:4px}
 .cell-row canvas{display:block;width:100%;height:auto;max-height:90px;object-fit:contain;background:#fff;border:1px solid #e1e7ec;border-radius:6px;margin-bottom:6px}
 .cell-row .warn{font-size:12px;color:#8a5a00;margin-top:4px}
+.review-confirm,.cell-confirm{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.7;color:#33414c;margin:8px 0;cursor:pointer}
+.review-confirm input,.cell-confirm input{flex:0 0 auto;width:20px;height:20px;margin-top:3px;accent-color:var(--blue)}
+.cell-confirm{margin:6px 0}
+input[aria-invalid=true]{border-color:var(--err);background:#fff7f7}

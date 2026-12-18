@@ -54,7 +54,10 @@ function pdfInfo(buf) {
 
 const server = await serve(PWA, 8231);
 const BASE = 'http://127.0.0.1:8231/';
-const browser = await chromium.launch({ channel: 'chrome' });
+const launchOptions = process.env.CHROME_PATH
+  ? { executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader'], headless: true }
+  : { channel: 'chrome', headless: true };
+const browser = await chromium.launch(launchOptions);
 const faDigits = (s) => s.replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
 
 // ---------------------------------------------------------------- desktop Chrome
@@ -84,7 +87,7 @@ await t('03 Manifest + icons valid; Chrome reports no installability errors', as
   for (const ic of mf.icons) { const r = await ctx.request.get(BASE + ic.src); if (!r.ok()) throw new Error('missing ' + ic.src); }
   if (mf.display !== 'standalone' || mf.dir !== 'rtl' || mf.lang !== 'fa') throw new Error('manifest fields');
   // installability can only be evaluated outside incognito -> use a persistent (normal) profile
-  const pctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), 'hd_prof_')), { channel: 'chrome' });
+  const pctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), 'hd_prof_')), launchOptions);
   const pp = pctx.pages()[0] ?? await pctx.newPage();
   await pp.goto(BASE); await pp.waitForFunction(() => document.getElementById('offlineChip').textContent.includes('آماده برای'), null, { timeout: 60000 });
   const cdp = await pctx.newCDPSession(pp);
@@ -127,6 +130,25 @@ await t('06 Digit input: English / Arabic-Indic / Persian / junk all become clea
     if (st !== out.replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))) throw new Error('state ' + st);
   }
   return `${cases.length} cases`;
+});
+
+await t('06b Incomplete/malformed form drafts never replace confirmed state or export JPG/PDF', async () => {
+  await page.fill('#price0', '702000');
+  const confirmed = await page.evaluate(() => window.__hedayat.state.prices[0]);
+  for (const value of ['298', '298,0000', '1234567890']) {
+    await page.fill('#price0', value);
+    const current = await page.evaluate(() => ({ price: window.__hedayat.state.prices[0], valid: window.__hedayat.validateExport().ok }));
+    if (current.price !== confirmed || current.valid) throw new Error(`${value}: ${JSON.stringify(current)}`);
+  }
+  let downloads = 0;
+  const onDownload = () => { downloads++; };
+  page.on('download', onDownload);
+  await page.click('#btnJpg'); await page.click('#btnPdf'); await page.waitForTimeout(200);
+  page.off('download', onDownload);
+  if (downloads) throw new Error(`${downloads} unsafe downloads`);
+  await page.fill('#price0', '702000');
+  if (!await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('valid recovery failed');
+  return '298, 298,0000 and 10 digits blocked; valid 702000 recovered';
 });
 
 await t('07 Render all 24 products: short/long/multi-digit/empty prices — inside capsules, no overlap', async () => {
@@ -278,8 +300,19 @@ await t('15 OCR (online) on price sheet: 24/24 correct, NOT applied to poster un
   return `${ok}/24 correct, state untouched before confirm`;
 });
 
+await t('15b OCR apply is blocked until explicit image review is confirmed', async () => {
+  const before = await page.evaluate(() => [...window.__hedayat.state.prices]);
+  await page.click('#ocrApply');
+  const after = await page.evaluate(() => [...window.__hedayat.state.prices]);
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('unreviewed OCR changed state');
+  const err = await page.textContent('#ocrError');
+  if (!err.includes('بازبینی')) throw new Error(err);
+  return 'state unchanged; review error shown';
+});
+
 await t('16 OCR result can be corrected by hand, then confirmed -> form + poster updated', async () => {
   await page.locator('.ocr-row input').nth(0).fill('۷۷۷۷۷۷');
+  await page.check('#ocrReviewed');
   await page.click('#ocrApply');
   const v = await page.inputValue('#price0');
   const st = await page.evaluate(() => window.__hedayat.state.prices);

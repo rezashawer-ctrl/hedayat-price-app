@@ -1,8 +1,9 @@
-﻿import { PRODUCTS, ORIGINAL_PRICES } from './layout.js';
+import { PRODUCTS, ORIGINAL_PRICES } from './layout.js';
 import { createRenderer } from './renderer.js';
 import { digitsOnly, toPersianDigits, toLatinDigits } from './digits.js';
 import { MONTHS, todayJalali, monthLength, formatJalali } from './jalali.js';
 import { jpegToPdf } from './pdf.js';
+import { validatePriceSubmission } from './price-validation.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -10,6 +11,13 @@ const state = {
   prices: [...ORIGINAL_PRICES],
   date: todayJalali(),
 };
+// Provenance is kept separately from the separator-free integer strings. A
+// value can reach an export only with a valid, explicit confirmation record.
+const priceSources = ORIGINAL_PRICES.map((value) => ({
+  source: value ? 'original' : 'manual', kind: 'general', confirmed: true,
+  reviewResolved: true, evidence: {}, confidence: undefined,
+}));
+const priceDrafts = Array(PRODUCTS.length).fill('');
 let renderer = null;
 let lastDraw = null;
 let rafPending = false;
@@ -24,6 +32,7 @@ function toast(msg, ms = 5000) {
   toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 function show(el, text) { el.textContent = text; el.hidden = !text; }
+function showPriceError(text) { show($('priceError'), text); }
 const dateText = () => formatJalali(state.date);
 const fileStem = () => `hedayat-price-${toLatinDigits(dateText()).replace(/\//g, '-')}`;
 
@@ -40,6 +49,9 @@ function scheduleRender() {
 
 // ------------------------------------------------------------------ price form
 const priceInputs = [];
+const manualProvenance = () => ({
+  source: 'manual', kind: 'general', confirmed: true, reviewResolved: true, evidence: {}, confidence: undefined,
+});
 function buildPriceFields() {
   const host = $('priceFields');
   PRODUCTS.forEach((name, i) => {
@@ -53,28 +65,112 @@ function buildPriceFields() {
     input.id = `price${i}`;
     input.inputMode = 'numeric';
     input.autocomplete = 'off';
-    input.placeholder = 'قیمت (تومان)';
+    input.placeholder = 'قیمت کامل (تومان)';
     input.value = toPersianDigits(state.prices[i]);
     input.addEventListener('input', () => {
-      const before = input.value.slice(0, input.selectionStart ?? input.value.length);
+      const raw = input.value;
+      const before = raw.slice(0, input.selectionStart ?? raw.length);
       const digitsBeforeCaret = digitsOnly(before).length;
-      const d = digitsOnly(input.value).slice(0, 10);
-      state.prices[i] = d;
-      const shown = toPersianDigits(d);
+      const normalized = toLatinDigits(raw).trim();
+      const displayedDigits = digitsOnly(normalized);
+      const shown = toPersianDigits(displayedDigits);
       if (input.value !== shown) {
         input.value = shown;
         try { input.setSelectionRange(digitsBeforeCaret, digitsBeforeCaret); } catch { /* ignore */ }
       }
-      scheduleRender();
+
+      // Empty is an explicit human clear. Non-empty input is committed only
+      // after strict validation; an incomplete draft never replaces the last
+      // confirmed state and blocks every export until resolved.
+      if (!displayedDigits) {
+        priceDrafts[i] = '';
+        state.prices[i] = '';
+        priceSources[i] = manualProvenance();
+        input.removeAttribute('aria-invalid');
+        showPriceError('');
+        scheduleRender();
+        return;
+      }
+      const check = validatePriceSubmission({
+        value: normalized, source: 'manual', stage: 'apply', kind: 'general',
+        confirmed: true, reviewResolved: true,
+      });
+      if (check.ok) {
+        priceDrafts[i] = '';
+        state.prices[i] = check.price;
+        priceSources[i] = manualProvenance();
+        input.value = toPersianDigits(check.price);
+        input.removeAttribute('aria-invalid');
+        showPriceError('');
+        scheduleRender();
+      } else {
+        priceDrafts[i] = normalized;
+        input.setAttribute('aria-invalid', 'true');
+        showPriceError(`قیمت ${toPersianDigits(i + 1)} معتبر نیست: ${check.note}`);
+      }
     });
     wrap.append(label, input);
     host.append(wrap);
     priceInputs.push(input);
   });
 }
-function setPrices(arr) {
-  arr.forEach((v, i) => { state.prices[i] = digitsOnly(v); priceInputs[i].value = toPersianDigits(state.prices[i]); });
+function setPrices(arr, source = 'manual') {
+  arr.forEach((v, i) => {
+    const normalized = toLatinDigits(v ?? '').trim();
+    if (!normalized) {
+      state.prices[i] = '';
+      priceDrafts[i] = '';
+      priceSources[i] = manualProvenance();
+      priceInputs[i].value = '';
+      priceInputs[i].removeAttribute('aria-invalid');
+      return;
+    }
+    const check = validatePriceSubmission({
+      value: normalized, source, stage: 'apply', kind: 'general',
+      confirmed: true, reviewResolved: true,
+    });
+    if (check.ok) {
+      state.prices[i] = check.price;
+      priceDrafts[i] = '';
+      priceSources[i] = source === 'original'
+        ? { source: 'original', kind: 'general', confirmed: true, reviewResolved: true, evidence: {}, confidence: undefined }
+        : manualProvenance();
+      priceInputs[i].value = toPersianDigits(check.price);
+      priceInputs[i].removeAttribute('aria-invalid');
+    } else {
+      // Keep the old confirmed value visible in state, but make the invalid
+      // draft impossible to export silently.
+      priceDrafts[i] = normalized;
+      priceInputs[i].value = toPersianDigits(digitsOnly(normalized));
+      priceInputs[i].setAttribute('aria-invalid', 'true');
+    }
+  });
+  showPriceError(priceDrafts.some(Boolean) ? 'برخی قیمت‌ها ناقص یا نامعتبرند؛ پیش از خروجی آن‌ها را اصلاح یا خالی کنید.' : '');
   scheduleRender();
+}
+
+/** Fail closed before any JPG/PDF/share rendering, including direct state edits. */
+function validateExport() {
+  const draftIndex = priceDrafts.findIndex((d) => String(d ?? '').trim());
+  if (draftIndex >= 0) return { ok: false, note: `قیمت ${toPersianDigits(draftIndex + 1)} هنوز ناقص یا نامعتبر است؛ خروجی متوقف شد.` };
+  for (let i = 0; i < state.prices.length; i++) {
+    const value = state.prices[i];
+    if (!value) continue;
+    const p = priceSources[i] || {};
+    const check = validatePriceSubmission({
+      value, source: p.source, stage: 'apply', kind: p.kind || 'general',
+      confidence: p.confidence, confirmed: p.confirmed === true,
+      reviewResolved: p.reviewResolved === true, evidence: p.evidence || {},
+    });
+    if (!check.ok || check.price !== value) {
+      return { ok: false, note: `قیمت ${toPersianDigits(i + 1)} تأیید معتبر ندارد؛ خروجی متوقف شد. ${check.note}` };
+    }
+  }
+  return { ok: true, note: '' };
+}
+function assertExportReady() {
+  const check = validateExport();
+  if (!check.ok) throw new Error(check.note);
 }
 
 // ------------------------------------------------------------------ date
@@ -101,6 +197,7 @@ function fillDateSelects() {
 
 // ------------------------------------------------------------------ export
 async function getJpeg() {
+  assertExportReady();
   lastDraw = renderer.render({ prices: state.prices, dateText: dateText() }); // make sure canvas is current
   return renderer.toJpegBlob(0.95);
 }
@@ -189,8 +286,15 @@ function renderOcrRows() {
     sel.addEventListener('change', () => { r.product = +sel.value; });
     const inp = document.createElement('input');
     inp.type = 'text'; inp.inputMode = 'numeric'; inp.setAttribute('aria-label', 'قیمت');
-    inp.value = toPersianDigits(r.price);
-    inp.addEventListener('input', () => { r.price = digitsOnly(inp.value); inp.value = toPersianDigits(r.price); });
+    inp.value = toPersianDigits(r.price || r.draft || '');
+    inp.addEventListener('input', () => {
+      // A correction is manual provenance, even if it happens to equal the OCR
+      // proposal. Keep the raw entry for strict group validation at apply time.
+      r.source = 'manual';
+      r.draft = inp.value;
+      r.price = digitsOnly(inp.value);
+      inp.value = toPersianDigits(r.price);
+    });
     ctl.append(sel, inp);
     row.append(src, ctl);
     if (r.note) { const w = document.createElement('div'); w.className = 'warn'; w.textContent = r.note; row.append(w); }
@@ -213,6 +317,8 @@ async function runOcr(mode = 'gray') {
     }, mode);
     $('ocrRaw').textContent = res.text || '(متنی شناسایی نشد)';
     ocrRows = ocrModule.proposeRows(res.lines);
+    const reviewed = $('ocrReviewed');
+    if (reviewed) reviewed.checked = false;
     if (!ocrRows.length) {
       show($('ocrError'), 'هیچ قیمتی در عکس شناسایی نشد. عکس را واضح‌تر و بدون سایه بگیرید، یا قیمت‌ها را دستی وارد کنید.');
       $('ocrResult').hidden = false; $('ocrRows').textContent = '';
@@ -229,20 +335,46 @@ async function runOcr(mode = 'gray') {
 }
 
 function applyOcr() {
-  const chosen = ocrRows.filter((r) => r.product >= 0 && r.price);
+  const chosen = ocrRows.filter((r) => r.product >= 0 && (r.price || r.draft));
   if (!chosen.length) { show($('ocrError'), 'هیچ ردیفی با محصول و قیمت انتخاب نشده است.'); return; }
+  const reviewed = $('ocrReviewed')?.checked === true;
+  const evidence = {
+    imageReviewed: reviewed,
+    separator: reviewed ? 'confirmed' : 'missing',
+    tailZeros: reviewed ? 'confirmed' : 'missing',
+  };
   const seen = new Map();
+  // Validate every selected row before changing any state (atomic apply).
   for (const r of chosen) {
     if (seen.has(r.product)) {
       show($('ocrError'), `برای «${PRODUCTS[r.product]}» بیش از یک ردیف انتخاب شده است؛ فقط یکی را نگه دارید.`);
       return;
     }
-    seen.set(r.product, r.price);
+    const source = r.source === 'manual' ? 'manual' : 'ocr';
+    const value = source === 'manual' ? (r.draft ?? r.price) : r.price;
+    const check = validatePriceSubmission({
+      value, source, stage: 'apply', kind: 'general', confidence: r.confidence,
+      confirmed: true, reviewResolved: reviewed, evidence,
+    });
+    if (!check.ok) {
+      show($('ocrError'), `ردیف «${r.lineText}» اعمال نشد: ${check.note}`);
+      return;
+    }
+    seen.set(r.product, {
+      price: check.price,
+      provenance: { source, kind: 'general', confidence: r.confidence, confirmed: true, reviewResolved: reviewed, evidence: { ...evidence } },
+    });
   }
   show($('ocrError'), '');
-  for (const [p, price] of seen) { state.prices[p] = price; priceInputs[p].value = toPersianDigits(price); }
+  for (const [p, entry] of seen) {
+    state.prices[p] = entry.price;
+    priceSources[p] = entry.provenance;
+    priceDrafts[p] = '';
+    priceInputs[p].value = toPersianDigits(entry.price);
+    priceInputs[p].removeAttribute('aria-invalid');
+  }
   scheduleRender();
-  toast(`${toPersianDigits(seen.size)} قیمت در فرم اعمال شد. پیش‌نمایش پوستر را بررسی کنید.`);
+  toast(`${toPersianDigits(seen.size)} قیمت پس از بازبینی و تأیید در فرم اعمال شد.`);
 }
 
 // ------------------------------------------------------------------ table -> 24 cells -> proposals
@@ -267,14 +399,53 @@ function renderCellRows() {
     const inp = document.createElement('input');
     inp.type = 'text'; inp.inputMode = 'numeric'; inp.autocomplete = 'off';
     inp.setAttribute('aria-label', `قیمت ${PRODUCTS[c.index]}`);
-    inp.placeholder = 'قیمت (تومان) — خالی = بدون تغییر';
-    inp.value = toPersianDigits(r.price);
-    inp.addEventListener('input', () => {                 // manual correction always possible
-      r.price = digitsOnly(inp.value).slice(0, 10);
+    inp.placeholder = 'قیمت کامل (تومان) — خالی = بدون تغییر';
+    inp.value = toPersianDigits(r.price || r.draft || '');
+    const warn = document.createElement('div');
+    warn.className = 'warn'; warn.textContent = r.note || '';
+    inp.addEventListener('input', () => {
+      r.source = 'manual';
+      r.draft = inp.value;
+      r.price = digitsOnly(inp.value);
+      r.autoFilled = false;
       inp.value = toPersianDigits(r.price);
+      r.note = 'ورود دستی است؛ تصویر خانه و ساختار قیمت را نیز تأیید کنید.';
+      warn.textContent = r.note;
     });
-    box.append(head, cv, inp);
-    if (r.note) { const w = document.createElement('div'); w.className = 'warn'; w.textContent = r.note; box.append(w); }
+    const review = document.createElement('label');
+    review.className = 'cell-confirm';
+    const reviewBox = document.createElement('input');
+    reviewBox.type = 'checkbox';
+    reviewBox.checked = r.reviewResolved === true;
+    reviewBox.setAttribute('aria-label', `تأیید تصویر و ساختار قیمت ${PRODUCTS[c.index]}`);
+    const reviewText = document.createElement('span');
+    reviewText.textContent = 'تصویر خانه را دیده‌ام؛ جداکننده و دقیقاً سه صفر انتهایی را تأیید می‌کنم.';
+    review.append(reviewBox, reviewText);
+    reviewBox.addEventListener('change', () => {
+      r.reviewResolved = reviewBox.checked;
+      r.evidence = {
+        imageReviewed: reviewBox.checked,
+        separator: reviewBox.checked ? 'confirmed' : 'missing',
+        tailZeros: reviewBox.checked ? 'confirmed' : 'missing',
+      };
+      // Checking the crop is the only production path that can turn an OCR
+      // leading-digit reading into a cell proposal. Geometry never does it alone.
+      if (reviewBox.checked && r.source === 'ocr' && !r.price && r.raw) {
+        const decision = sheetModule.decideCellPrice({
+          text: r.raw, confidence: r.confidence, structure: r.structure,
+          segmentation: r.segmentation,
+          confirmation: { reviewResolved: true, evidence: r.evidence },
+        });
+        if (decision.price) {
+          r.price = decision.price; r.draft = ''; r.autoFilled = true;
+          inp.value = toPersianDigits(r.price);
+        }
+        r.note = decision.note; warn.textContent = r.note;
+      } else if (!reviewBox.checked && r.autoFilled) {
+        r.price = ''; r.draft = ''; r.autoFilled = false; inp.value = '';
+      }
+    });
+    box.append(head, cv, inp, review, warn);
     host.append(box);
   });
 }
@@ -288,7 +459,10 @@ async function runTable() {
   try {
     sheetModule ??= await import('./price-sheet.js');
     const ext = await sheetModule.extractCells(photoFile);
-    cellData = { cells: ext.cells, rows: ext.cells.map(() => ({ price: '', note: '' })) };
+    cellData = {
+      cells: ext.cells,
+      rows: ext.cells.map(() => ({ price: '', draft: '', note: '', source: 'ocr', reviewResolved: false, evidence: {} })),
+    };
     window.__hedayat.cells = cellData;
     // show the cropped cells immediately, then fill in proposals with the offline OCR engine
     renderCellRows(); $('cellResult').hidden = false;
@@ -299,7 +473,9 @@ async function runTable() {
       st.textContent = STATUS_FA[status] || status;
       bar.style.width = `${Math.max(2, Math.round((progress || 0) * 100))}%`;
     });
-    props.forEach((p, i) => { cellData.rows[i].price = p.price; cellData.rows[i].note = p.note; });
+    props.forEach((p, i) => {
+      cellData.rows[i] = { ...cellData.rows[i], ...p, draft: '', source: 'ocr', reviewResolved: false, evidence: {} };
+    });
     renderCellRows();
     const filled = cellData.rows.filter((r) => r.price).length;
     const empties = cellData.cells.filter((c) => c.empty).length;
@@ -313,16 +489,37 @@ async function runTable() {
 
 function applyCells() {
   if (!cellData) return;
-  let n = 0;
-  cellData.cells.forEach((c, i) => {
-    const r = cellData.rows[i];
-    if (!r.price) return;                                  // empty = leave the current value alone
-    state.prices[c.index] = r.price; priceInputs[c.index].value = toPersianDigits(r.price); n++;
-  });
-  if (!n) { show($('ocrError'), 'هیچ قیمتی برای اعمال وجود ندارد.'); return; }
+  const pending = cellData.cells.map((c, i) => ({ c, r: cellData.rows[i] }))
+    .filter(({ r }) => r.price || r.draft);
+  if (!pending.length) { show($('ocrError'), 'هیچ قیمتی برای اعمال وجود ندارد.'); return; }
+  const accepted = [];
+  // Atomic: a single unreviewed/incomplete cell blocks the whole batch.
+  for (const { c, r } of pending) {
+    const source = r.source === 'manual' ? 'manual' : 'ocr';
+    const value = source === 'manual' ? (r.draft ?? r.price) : r.price;
+    const check = validatePriceSubmission({
+      value, source, stage: 'apply', kind: 'cell', confidence: r.confidence,
+      confirmed: true, reviewResolved: r.reviewResolved === true, evidence: r.evidence || {},
+    });
+    if (!check.ok) {
+      show($('ocrError'), `خانهٔ ${toPersianDigits(c.index + 1)} اعمال نشد: ${check.note}`);
+      return;
+    }
+    accepted.push({ c, price: check.price, provenance: {
+      source, kind: 'cell', confidence: r.confidence, confirmed: true,
+      reviewResolved: true, evidence: { ...(r.evidence || {}) },
+    } });
+  }
   show($('ocrError'), '');
+  for (const { c, price, provenance } of accepted) {
+    state.prices[c.index] = price;
+    priceSources[c.index] = provenance;
+    priceDrafts[c.index] = '';
+    priceInputs[c.index].value = toPersianDigits(price);
+    priceInputs[c.index].removeAttribute('aria-invalid');
+  }
   scheduleRender();
-  toast(`${toPersianDigits(n)} قیمت در فرم اعمال شد. پیش‌نمایش پوستر را بررسی کنید.`);
+  toast(`${toPersianDigits(accepted.length)} قیمت پس از بازبینی تصویر در فرم اعمال شد.`);
 }
 
 // ------------------------------------------------------------------ PWA
@@ -366,7 +563,10 @@ function setupPwa() {
 }
 
 // ------------------------------------------------------------------ init
-window.__hedayat = { state, lastDraw: null, ready: false };
+window.__hedayat = {
+  state, lastDraw: null, ready: false, priceSources, priceDrafts,
+  validateExport,
+};
 
 async function init() {
   buildPriceFields();
@@ -385,7 +585,7 @@ async function init() {
     toast('ردیف‌ها به ترتیب به محصولات اختصاص یافتند؛ قبل از تأیید حتماً بررسی کنید.');
   });
   $('ocrDiscard').addEventListener('click', () => { ocrRows = []; $('ocrResult').hidden = true; show($('ocrError'), ''); });
-  $('resetOriginal').addEventListener('click', () => setPrices(ORIGINAL_PRICES));
+  $('resetOriginal').addEventListener('click', () => setPrices(ORIGINAL_PRICES, 'original'));
   $('clearAll').addEventListener('click', () => setPrices(PRODUCTS.map(() => '')));
   $('btnJpg').addEventListener('click', exportJpg);
   $('btnPdf').addEventListener('click', exportPdf);
