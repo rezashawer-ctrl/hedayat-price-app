@@ -208,7 +208,7 @@ export function extractPrice(text) {
     .replace(/\d+\s*(?:کیلوگرمی|کیلوگرم|کیلویی|کیلو|گرمی|گرم|عددی|بسته)/g, ' ');   // weights/pack sizes in product names
   // Never infer missing thousands from a 3-digit OCR fragment. Only accept an
   // explicitly read 6-9 digit amount; short or malformed fragments require manual entry.
-  const re = /\d{1,3}(?:\s?[.,٫٬،/]\s?\d{3})+|\d{6,9}/g;
+  const re = /(?<!\d)(?:\d{1,3}(?:\s?[.,٫٬،/]\s?\d{3})+|\d{6,9})(?!\d)/g;
   let best = null;
   for (const m of t.matchAll(re)) {
     const digits = m[0].replace(/\D/g, '');
