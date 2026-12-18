@@ -1,4 +1,4 @@
-﻿"""Synthetic phone-photo generator for the table/cell-cutting tests (no handwriting model needed).
+"""Synthetic phone-photo generator for the table/cell-cutting tests (no handwriting model needed).
 Draws a 3-section x 8-row price table (each section = name column + price column), then simulates a
 phone photo: rotation, perspective, desk background, uneven lighting/shadow, darkness, blur, noise.
 Outputs, per case, in tests/synthetic/: <name>.png, <name>.pgm (grayscale for Node), <name>.json
@@ -12,7 +12,10 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 OUT = os.path.join(os.path.dirname(__file__), '..', 'tests', 'synthetic')
 os.makedirs(OUT, exist_ok=True)
 FA = '۰۱۲۳۴۵۶۷۸۹'
-FONT = r'C:\Windows\Fonts\tahoma.ttf'
+# Use the OFL font shipped with the app so the test works on Linux/macOS too.
+FONT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'fonts', 'Vazirmatn-Regular.woff2'))
+if not os.path.exists(FONT):
+    raise FileNotFoundError(f'Packaged test font not found: {FONT}')
 
 PRICES = ['702000', '506000', '741000', '535000', '507000', '522000', '527000', '542000',
           '398000', '413000', '700000', '505000', '410000', '450000', '465000', '325000',

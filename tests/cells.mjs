@@ -1,4 +1,4 @@
-﻿// Node test for table detection + 24-cell cutting on synthetic photos (tests/synthetic) and any real
+// Node test for table detection + 24-cell cutting on synthetic photos (tests/synthetic) and any real
 // photos placed in samples/ (png/jpg need the optional `sharp`-free path: only .pgm is read here;
 // real photos are converted by tools/to-pgm.py first, see below).
 // Run: python tools/make-synthetic.py && node tests/cells.mjs
@@ -81,7 +81,8 @@ for (const dir of dirs) {
 }
 fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 1));
 console.log(`\n${total - bad}/${total} cases passed`);
-process.exit(bad ? 1 : 0);
+// An empty/missing fixture directory is not a successful segmentation run.
+process.exit(total === 0 ? 2 : (bad ? 1 : 0));
 
 function invert3(m) {
   const [a, b, c, d, e, f, g, h, i] = m;
