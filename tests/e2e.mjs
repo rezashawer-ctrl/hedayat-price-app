@@ -120,8 +120,8 @@ await t('05 Date selects change the date on the poster text source', async () =>
   return shown;
 });
 
-await t('06 Digit input: English / Arabic-Indic / Persian / junk all become clean Persian digits', async () => {
-  const cases = [['702000', '۷۰۲۰۰۰'], ['٧٠٢٠٠٠', '۷۰۲۰۰۰'], ['۷۰۲۰۰۰', '۷۰۲۰۰۰'], ['7۰2٠00', '۷۰۲۰۰۰'], ['702,000 تومان', '۷۰۲۰۰۰'], ['abc', '']];
+await t('06 Digit input: valid scripts normalize; junk remains a blocking draft', async () => {
+  const cases = [['702000', '۷۰۲۰۰۰'], ['٧٠٢٠٠٠', '۷۰۲۰۰۰'], ['۷۰۲۰۰۰', '۷۰۲۰۰۰'], ['7۰2٠00', '۷۰۲۰۰۰'], ['702,000 تومان', '۷۰۲۰۰۰']];
   for (const [inp, out] of cases) {
     await page.fill('#price0', inp);
     const v = await page.inputValue('#price0');
@@ -129,10 +129,16 @@ await t('06 Digit input: English / Arabic-Indic / Persian / junk all become clea
     const st = await page.evaluate(() => window.__hedayat.state.prices[0]);
     if (st !== out.replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))) throw new Error('state ' + st);
   }
-  return `${cases.length} cases`;
+  await page.fill('#price0', 'abc');
+  const junk = await page.evaluate(() => ({ price: window.__hedayat.state.prices[0], valid: window.__hedayat.validateExport().ok }));
+  if (junk.price !== '702000' || junk.valid || await page.inputValue('#price0') !== 'abc') throw new Error(`junk was not fail-closed: ${JSON.stringify(junk)}`);
+  await page.fill('#price0', '');
+  if (await page.evaluate(() => window.__hedayat.state.prices[0]) !== '') throw new Error('explicit empty clear failed');
+  await page.fill('#price0', '702000');
+  return `${cases.length} valid cases; junk blocked; explicit empty clear works`;
 });
 
-await t('06b Incomplete/malformed form drafts never replace confirmed state or export JPG/PDF', async () => {
+await t('06b Incomplete/malformed form drafts never replace confirmed state or export JPG/PDF/share', async () => {
   await page.fill('#price0', '702000');
   const confirmed = await page.evaluate(() => window.__hedayat.state.prices[0]);
   for (const value of ['298', '298,0000', '1234567890']) {
@@ -143,7 +149,7 @@ await t('06b Incomplete/malformed form drafts never replace confirmed state or e
   let downloads = 0;
   const onDownload = () => { downloads++; };
   page.on('download', onDownload);
-  await page.click('#btnJpg'); await page.click('#btnPdf'); await page.waitForTimeout(200);
+  await page.click('#btnJpg'); await page.click('#btnPdf'); await page.click('#btnShare'); await page.waitForTimeout(200);
   page.off('download', onDownload);
   if (downloads) throw new Error(`${downloads} unsafe downloads`);
   await page.fill('#price0', '702000');
@@ -247,7 +253,10 @@ await t('12 Share: Web Share API called with a JPEG File when supported', async 
   await page.evaluate(() => { window.__shared = null; navigator.canShare = () => true; navigator.share = async (d) => { window.__shared = { n: d.files.length, type: d.files[0].type, name: d.files[0].name, size: d.files[0].size }; }; });
   await page.click('#btnShare'); await page.waitForTimeout(500);
   const s = await page.evaluate(() => window.__shared);
-  if (!s || s.n !== 1 || s.type !== 'image/jpeg' || s.size < 10000) throw new Error(JSON.stringify(s));
+  if (!s || s.n !== 1 || s.type !== 'image/jpeg' || s.size < 10000) {
+    const debug = await page.evaluate(() => ({ check: window.__hedayat.validateExport(), drafts: window.__hedayat.priceDrafts, toast: document.getElementById('toast').textContent }));
+    throw new Error(JSON.stringify({ s, debug }));
+  }
   return JSON.stringify(s);
 });
 
@@ -300,14 +309,21 @@ await t('15 OCR (online) on price sheet: 24/24 correct, NOT applied to poster un
   return `${ok}/24 correct, state untouched before confirm`;
 });
 
-await t('15b OCR apply is blocked until explicit image review is confirmed', async () => {
+await t('15b Unconfirmed OCR drafts block apply and JPG/PDF/share', async () => {
   const before = await page.evaluate(() => [...window.__hedayat.state.prices]);
+  if (await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('unconfirmed OCR draft was exportable');
+  let downloads = 0;
+  const onDownload = () => { downloads++; };
+  page.on('download', onDownload);
+  await page.click('#btnJpg'); await page.click('#btnPdf'); await page.click('#btnShare'); await page.waitForTimeout(200);
+  page.off('download', onDownload);
+  if (downloads) throw new Error(`${downloads} downloads with unconfirmed OCR draft`);
   await page.click('#ocrApply');
   const after = await page.evaluate(() => [...window.__hedayat.state.prices]);
   if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('unreviewed OCR changed state');
   const err = await page.textContent('#ocrError');
   if (!err.includes('بازبینی')) throw new Error(err);
-  return 'state unchanged; review error shown';
+  return 'state unchanged; review error and all export paths blocked';
 });
 
 await t('16 OCR result can be corrected by hand, then confirmed -> form + poster updated', async () => {
@@ -319,6 +335,15 @@ await t('16 OCR result can be corrected by hand, then confirmed -> form + poster
   if (v !== '۷۷۷۷۷۷' || st[0] !== '777777') throw new Error(v);
   if (st[1] !== '512000' || st[23] !== '380000') throw new Error('other prices: ' + st.slice(0, 3));
   return 'row 1 edited to 777777, others from OCR';
+});
+
+await t('16b Editing an applied OCR row creates a new export-blocking draft', async () => {
+  if (!await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('applied OCR rows did not recover export');
+  await page.locator('.ocr-row input').nth(0).fill('777777');
+  if (await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('edited applied row remained exportable');
+  await page.click('#ocrApply');
+  if (!await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('re-apply did not recover export');
+  return 'applied rows export; subsequent edit blocks until re-apply';
 });
 
 await t('17 OCR duplicate-product assignment is blocked with an error message', async () => {
@@ -347,6 +372,9 @@ await t('19 AIRPLANE MODE: Persian OCR works offline (engine + fas model from ca
 });
 
 await t('20 AIRPLANE MODE: JPG + PDF export and edit still work offline', async () => {
+  if (await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('offline OCR draft was not blocked');
+  await page.click('#ocrDiscard');
+  if (!await page.evaluate(() => window.__hedayat.validateExport().ok)) throw new Error('discarding OCR draft did not recover export');
   await page.fill('#price5', '123456');
   const [d1] = await Promise.all([page.waitForEvent('download'), page.click('#btnJpg')]);
   const [d2] = await Promise.all([page.waitForEvent('download'), page.click('#btnPdf')]);

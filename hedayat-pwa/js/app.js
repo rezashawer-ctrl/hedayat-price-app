@@ -69,23 +69,16 @@ function buildPriceFields() {
     input.value = toPersianDigits(state.prices[i]);
     input.addEventListener('input', () => {
       const raw = input.value;
-      const before = raw.slice(0, input.selectionStart ?? raw.length);
-      const digitsBeforeCaret = digitsOnly(before).length;
       const normalized = toLatinDigits(raw).trim();
-      const displayedDigits = digitsOnly(normalized);
-      const shown = toPersianDigits(displayedDigits);
-      if (input.value !== shown) {
-        input.value = shown;
-        try { input.setSelectionRange(digitsBeforeCaret, digitsBeforeCaret); } catch { /* ignore */ }
-      }
 
-      // Empty is an explicit human clear. Non-empty input is committed only
-      // after strict validation; an incomplete draft never replaces the last
-      // confirmed state and blocks every export until resolved.
-      if (!displayedDigits) {
+      // Only a genuinely empty input is an explicit clear. Junk such as "abc"
+      // is a malformed draft, not permission to erase the last confirmed price.
+      // Keep invalid text visible instead of silently stripping it into digits.
+      if (!normalized) {
         priceDrafts[i] = '';
         state.prices[i] = '';
         priceSources[i] = manualProvenance();
+        input.value = '';
         input.removeAttribute('aria-invalid');
         showPriceError('');
         scheduleRender();
@@ -104,7 +97,7 @@ function buildPriceFields() {
         showPriceError('');
         scheduleRender();
       } else {
-        priceDrafts[i] = normalized;
+        priceDrafts[i] = raw;
         input.setAttribute('aria-invalid', 'true');
         showPriceError(`قیمت ${toPersianDigits(i + 1)} معتبر نیست: ${check.note}`);
       }
@@ -149,6 +142,66 @@ function setPrices(arr, source = 'manual') {
   scheduleRender();
 }
 
+function draftSourceAndValue(row) {
+  const source = row.source === 'manual' ? 'manual' : 'ocr';
+  return { source, value: source === 'manual' ? (row.draft ?? row.price) : row.price };
+}
+function evidenceKey(evidence = {}) {
+  return JSON.stringify({
+    imageReviewed: evidence.imageReviewed === true,
+    separator: evidence.separator || 'missing',
+    tailZeros: evidence.tailZeros || 'missing',
+  });
+}
+
+/** Active OCR/table edits are drafts too; an old confirmed poster must not
+ *  make an unapplied or subsequently edited review row exportable. */
+function validateOpenDrafts() {
+  const reviewed = $('ocrReviewed')?.checked === true;
+  const ocrEvidence = {
+    imageReviewed: reviewed,
+    separator: reviewed ? 'confirmed' : 'missing',
+    tailZeros: reviewed ? 'confirmed' : 'missing',
+  };
+  for (const row of ocrRows) {
+    if (!(row.price || row.draft)) continue;
+    if (row.product < 0) return `ردیف OCR «${row.lineText}» محصول انتخاب‌شده ندارد؛ خروجی متوقف شد.`;
+    const { source, value } = draftSourceAndValue(row);
+    const check = validatePriceSubmission({
+      value, source, stage: 'apply', kind: 'general', confidence: row.confidence,
+      confirmed: true, reviewResolved: reviewed, evidence: ocrEvidence,
+    });
+    if (!check.ok) return `ردیف OCR «${row.lineText}» هنوز معتبر/تأییدشده نیست؛ خروجی متوقف شد. ${check.note}`;
+    const applied = row.applied;
+    if (!applied || applied.product !== row.product || applied.source !== source ||
+        applied.value !== check.price || applied.reviewed !== reviewed ||
+        state.prices[row.product] !== check.price) {
+      return `ردیف OCR «${row.lineText}» پس از آخرین اعمال تغییر کرده یا اعمال نشده است؛ خروجی متوقف شد.`;
+    }
+  }
+  if (cellData) {
+    for (let i = 0; i < cellData.cells.length; i++) {
+      const cell = cellData.cells[i];
+      const row = cellData.rows[i];
+      if (!row || !(row.price || row.draft)) continue;
+      const { source, value } = draftSourceAndValue(row);
+      const check = validatePriceSubmission({
+        value, source, stage: 'apply', kind: 'cell', confidence: row.confidence,
+        confirmed: true, reviewResolved: row.reviewResolved === true, evidence: row.evidence || {},
+      });
+      if (!check.ok) return `خانهٔ ${toPersianDigits(cell.index + 1)} هنوز معتبر/تأییدشده نیست؛ خروجی متوقف شد. ${check.note}`;
+      const applied = row.applied;
+      if (!applied || applied.index !== cell.index || applied.source !== source ||
+          applied.value !== check.price || applied.reviewResolved !== (row.reviewResolved === true) ||
+          state.prices[cell.index] !== check.price ||
+          evidenceKey(applied.evidence) !== evidenceKey(row.evidence)) {
+        return `خانهٔ ${toPersianDigits(cell.index + 1)} پس از آخرین اعمال تغییر کرده یا اعمال نشده است؛ خروجی متوقف شد.`;
+      }
+    }
+  }
+  return '';
+}
+
 /** Fail closed before any JPG/PDF/share rendering, including direct state edits. */
 function validateExport() {
   const draftIndex = priceDrafts.findIndex((d) => String(d ?? '').trim());
@@ -166,6 +219,8 @@ function validateExport() {
       return { ok: false, note: `قیمت ${toPersianDigits(i + 1)} تأیید معتبر ندارد؛ خروجی متوقف شد. ${check.note}` };
     }
   }
+  const openDraftError = validateOpenDrafts();
+  if (openDraftError) return { ok: false, note: openDraftError };
   return { ok: true, note: '' };
 }
 function assertExportReady() {
@@ -293,7 +348,9 @@ function renderOcrRows() {
       r.source = 'manual';
       r.draft = inp.value;
       r.price = digitsOnly(inp.value);
-      inp.value = toPersianDigits(r.price);
+      // Preserve the actual draft for validation and for the operator; do not
+      // silently turn malformed text into a different, plausible number.
+      r.applied = null;
     });
     ctl.append(sel, inp);
     row.append(src, ctl);
@@ -361,6 +418,7 @@ function applyOcr() {
       return;
     }
     seen.set(r.product, {
+      row: r,
       price: check.price,
       provenance: { source, kind: 'general', confidence: r.confidence, confirmed: true, reviewResolved: reviewed, evidence: { ...evidence } },
     });
@@ -372,6 +430,7 @@ function applyOcr() {
     priceDrafts[p] = '';
     priceInputs[p].value = toPersianDigits(entry.price);
     priceInputs[p].removeAttribute('aria-invalid');
+    entry.row.applied = { product: p, source: entry.provenance.source, value: entry.price, reviewed };
   }
   scheduleRender();
   toast(`${toPersianDigits(seen.size)} قیمت پس از بازبینی و تأیید در فرم اعمال شد.`);
@@ -408,7 +467,9 @@ function renderCellRows() {
       r.draft = inp.value;
       r.price = digitsOnly(inp.value);
       r.autoFilled = false;
-      inp.value = toPersianDigits(r.price);
+      r.applied = null;
+      // Keep malformed/incomplete text visible; applyCells validates the raw
+      // draft rather than a sanitized substitute.
       r.note = 'ورود دستی است؛ تصویر خانه و ساختار قیمت را نیز تأیید کنید.';
       warn.textContent = r.note;
     });
@@ -423,6 +484,7 @@ function renderCellRows() {
     review.append(reviewBox, reviewText);
     reviewBox.addEventListener('change', () => {
       r.reviewResolved = reviewBox.checked;
+      r.applied = null;
       r.evidence = {
         imageReviewed: reviewBox.checked,
         separator: reviewBox.checked ? 'confirmed' : 'missing',
@@ -505,18 +567,22 @@ function applyCells() {
       show($('ocrError'), `خانهٔ ${toPersianDigits(c.index + 1)} اعمال نشد: ${check.note}`);
       return;
     }
-    accepted.push({ c, price: check.price, provenance: {
+    accepted.push({ c, r, price: check.price, provenance: {
       source, kind: 'cell', confidence: r.confidence, confirmed: true,
       reviewResolved: true, evidence: { ...(r.evidence || {}) },
     } });
   }
   show($('ocrError'), '');
-  for (const { c, price, provenance } of accepted) {
+  for (const { c, r, price, provenance } of accepted) {
     state.prices[c.index] = price;
     priceSources[c.index] = provenance;
     priceDrafts[c.index] = '';
     priceInputs[c.index].value = toPersianDigits(price);
     priceInputs[c.index].removeAttribute('aria-invalid');
+    r.applied = {
+      index: c.index, source: provenance.source, value: price,
+      reviewResolved: true, evidence: { ...(r.evidence || {}) },
+    };
   }
   scheduleRender();
   toast(`${toPersianDigits(accepted.length)} قیمت پس از بازبینی تصویر در فرم اعمال شد.`);
