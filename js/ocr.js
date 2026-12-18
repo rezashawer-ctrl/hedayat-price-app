@@ -206,19 +206,20 @@ export function extractPrice(text) {
   const t = toLatinDigits(text)
     .replace(/\d{2,4}\s*[/\-.]\s*\d{1,2}\s*[/\-.]\s*\d{1,4}/g, ' ')                 // dates like 1405/09/26
     .replace(/\d+\s*(?:کیلوگرمی|کیلوگرم|کیلویی|کیلو|گرمی|گرم|عددی|بسته)/g, ' ');   // weights/pack sizes in product names
-  const re = /\d{1,3}(?:\s?[.,٫٬،/]\s?\d{3})+|\d{3,9}/g;
+  // Never infer missing thousands from a 3-digit OCR fragment. Only accept an
+  // explicitly read 6-9 digit amount; short or malformed fragments require manual entry.
+  const re = /\d{1,3}(?:\s?[.,٫٬،/]\s?\d{3})+|\d{6,9}/g;
   let best = null;
   for (const m of t.matchAll(re)) {
     const digits = m[0].replace(/\D/g, '');
-    if (digits.length < 3) continue;
+    if (digits.length < 6 || digits.length > 9) continue;
     if (!best || digits.length > best.digits.length) best = { digits };
   }
   if (!best) return null;
-  if (best.digits.length === 4) return null;   // ambiguous (year? partial read?) -> ignore
-  if (best.digits.length === 3) return { digits: String(+best.digits * 1000), note: 'عدد ۳رقمی؛ فرض شد هزار تومان (×۱۰۰۰) — بررسی کنید' };
-  if (best.digits.length < 6) return { digits: best.digits, note: 'عدد کوتاه است؛ احتمالاً ناقص خوانده شده — بررسی کنید' };
-  if (best.digits.length > 8) return { digits: best.digits, note: 'عدد غیرعادی بلند است؛ بررسی کنید' };
-  return { digits: best.digits, note: '' };
+  return {
+    digits: best.digits,
+    note: 'عدد کامل از متن OCR استخراج شد؛ پیش از اعمال، رقم‌ها را با تصویر تطبیق دهید.',
+  };
 }
 
 /**
@@ -230,7 +231,16 @@ export function proposeRows(lines) {
   for (const l of lines) {
     const p = extractPrice(l.text);
     if (!p) continue;
-    rows.push({ lineText: l.text, price: p.digits, note: p.note, confidence: l.confidence, product: -1, score: 0 });
+    const confidence = Number(l.confidence);
+    const confident = Number.isFinite(confidence) && confidence >= 65;
+    rows.push({
+      lineText: l.text,
+      price: confident ? p.digits : '',
+      note: confident ? p.note : 'اطمینان OCR پایین یا نامعتبر است؛ قیمت را از روی تصویر دستی وارد کنید.',
+      confidence: l.confidence,
+      product: -1,
+      score: 0,
+    });
   }
   // greedy unique assignment by similarity
   const cand = [];
