@@ -153,8 +153,8 @@ const pw = (p) => p.x1 - p.x0 + 1, ph = (p) => p.y1 - p.y0 + 1;
  * Splits one price cell into ordered pieces (left -> right, the reading order of Persian digits).
  * Piece kinds:
  *   'digit'      a digit-sized stroke group (may be a glued pair that was split)
- *   'zero'       a small dot BETWEEN digits  = Persian zero (۰), e.g. the middle of ۷۰۲
- *   'comma'      first mark after the last digit (thousands separator)
+ *   'zero'       a leading Persian zero dot (۰) before the separator, e.g. the middle of ۷۰۲
+ *   'comma'      the thousands separator at the unique position fitting 3 figures + 3 tail zeros
  *   'tail-zero'  the marks after the comma (the "۰۰۰" of "۷۰۲,۰۰۰")
  *   'tail-mark'  a lone mark after the last digit (comma or zeros; ambiguous)
  *   'noise'      stray mark before the first digit (ignored)
@@ -199,7 +199,8 @@ export function segmentCell(cell, opts = {}) {
     for (const m of parts.filter((p) => !isDigitLike(p))) {
       const host = parts.find((d) => d !== m && isDigitLike(d)
         && Math.min(m.x1, d.x1) - Math.max(m.x0, d.x0) >= 0.6 * pw(m)
-        && Math.max(m.y0, d.y0) - Math.min(m.y1, d.y1) <= refH * 0.35 && pw(m) > refH * 0.18);
+        && Math.max(m.y0, d.y0) - Math.min(m.y1, d.y1) <= refH * 0.35 && pw(m) > refH * 0.18
+        && (m.y1 < d.y0 || m.y0 > d.y1)); // only fragments strictly above/below; never a side dot
       if (host) {
         const ids = new Set([...host.ids, ...m.ids]);
         const box = { x0: Math.min(host.box.x0, m.box.x0), y0: Math.min(host.box.y0, m.box.y0), x1: Math.max(host.box.x1, m.box.x1), y1: Math.max(host.box.y1, m.box.y1) };
@@ -235,48 +236,81 @@ export function segmentCell(cell, opts = {}) {
   }
   parts = next.sort((a, b) => a.x0 - b.x0);
 
-  // 5) classify. A comma hangs BELOW the digits' baseline; zeros are small dots at mid height.
-  const wide = parts.filter((p) => isDigitLike(p) && pw(p) >= refH * 0.6);
-  const baseY = wide.length ? median(wide.map((p) => p.y1)) : median(parts.map((p) => p.y1));
-  const commaLike = (p) => pw(p) <= refH * 0.6 && ph(p) <= refH * 0.85 && p.y1 >= baseY + Math.max(2, refH * 0.12);
-  const tag = parts.map((p) => (isDigitLike(p) && !commaLike(p) ? 'digit' : 'mark'));
-  const first = tag.indexOf('digit'), last = tag.lastIndexOf('digit');
-  if (first < 0) return out({ emptyReason: 'no-digits', parts: finish(parts, labels, w, 'noise'), refH });
-  const kinds = tag.slice();
-  const tailIdx = [];
-  tag.forEach((k, i) => {
-    if (k !== 'mark') return;
-    if (i < first) kinds[i] = 'noise';
-    else if (i < last) kinds[i] = commaLike(parts[i]) ? 'noise' : 'zero';
-    else tailIdx.push(i);
-  });
-  // Marks after the last digit = [zeros of the figures] + comma + [tail zeros "000"].
-  // The comma is the mark that hangs lowest (largest bottom edge); a zero dot sits at mid height.
-  let separatorStatus = tailIdx.length ? 'ambiguous' : 'missing';
-  if (tailIdx.length) {
-    let at = tailIdx.findIndex((i) => commaLike(parts[i]));
-    if (at >= 0) separatorStatus = 'heuristic';
-    if (at < 0 && tailIdx.length >= 2) {
-      const bots = tailIdx.map((i) => parts[i].y1), top = Math.max(...bots);
-      const second = Math.max(...bots.filter((_, j) => j !== bots.indexOf(top)));
-      if (top >= second + 1) { at = bots.indexOf(top); separatorStatus = 'inferred'; }
-    }
-    if (at < 0) {
-      at = tailIdx.length >= 4 ? tailIdx.length - 4 : tailIdx.length >= 2 ? 0 : -1;
-      if (at >= 0) separatorStatus = 'inferred';
-    }
-    tailIdx.forEach((i, k) => { kinds[i] = at < 0 ? 'tail-mark' : k < at ? 'zero' : k === at ? 'comma' : 'tail-zero'; });
-  }
-
-  // 6) figure count. HINT, not a rule: when the number of figures differs from the expected one,
-  //    try the plausible repair (merge touching fragments / split a too-wide piece). Set
-  //    opts.expectedFigures = null to disable; whatever remains wrong is flagged for review.
+  // 5) classify — non-destructive and rotation-aware.
+  // Primary evidence is the cell contract: exactly 3 leading figures + separator + 3 tail zeros.
+  // The separator is the UNIQUE mark position consistent with that contract — never "the first
+  // mark that happens to qualify". A robust local baseline (Theil–Sen over figure bottom edges)
+  // verifies the geometry. When the structural fit is not unique, or geometry contradicts it, the
+  // cell is left ambiguous for a human. No piece is merged into another, moved, or deleted to
+  // force the figure count to 3, and the pixels fed to OCR are never altered by this step.
   const expected = opts.expectedFigures === undefined ? 3 : opts.expectedFigures;
-  let figs = parts.filter((_, i) => kinds[i] === 'digit' || kinds[i] === 'zero');
-  if (expected) figs = fitFigureCount(figs, expected, refH, labels, w, flags);
-  const seq = parts.map((p, i) => ({ p, kind: kinds[i] })).filter((x) => x.kind !== 'digit' && x.kind !== 'zero');
-  figs.forEach((p) => seq.push({ p, kind: ph(p) >= refH * 0.6 ? 'digit' : 'zero' }));
-  seq.sort((a, b) => a.p.x0 - b.p.x0);
+  const digitParts = parts.filter((p) => isDigitLike(p));
+  const markParts = parts.filter((p) => !isDigitLike(p));
+  if (!digitParts.length) return out({ emptyReason: 'no-digits', parts: finish(parts, labels, w, 'noise'), refH });
+
+  // Theil–Sen slope over the bottom edges of the tall figures: rotation-aware, outlier-resistant.
+  const theilSen = (pts) => {
+    const slopes = [];
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++)
+      if (pts[j].x !== pts[i].x) slopes.push((pts[j].y - pts[i].y) / (pts[j].x - pts[i].x));
+    return slopes.length ? median(slopes) : 0;
+  };
+  const cx = (p) => (p.x0 + p.x1) / 2;
+  const anchors = digitParts.map((p) => ({ x: cx(p), y: p.y1 }));
+  // segmentCell always runs on a rectified (near-horizontal) cell, so residual tilt is small.
+  // Clamp the estimated slope to that plausible range: a steep slope from two jittered digit
+  // bottoms is noise, not real rotation, and must not drive the consistency check.
+  const MAX_SLOPE = Math.tan(8 * Math.PI / 180);
+  const slope = Math.max(-MAX_SLOPE, Math.min(MAX_SLOPE, theilSen(anchors)));
+  const intercept = anchors.length ? median(anchors.map((a) => a.y - slope * a.x)) : 0;
+  const axMin = Math.min(...anchors.map((a) => a.x)), axMax = Math.max(...anchors.map((a) => a.x));
+  // Do not extrapolate the tilt beyond the observed figure span: tail marks sit past the last
+  // digit, and extrapolating a jittered slope there would misplace the baseline.
+  const baseAt = (x) => intercept + slope * Math.max(axMin, Math.min(axMax, x));
+  const bandTop = median(digitParts.map((p) => p.y0));
+  // A mark is "in the digit band" (zero-like) when its centre sits inside the figure band rather
+  // than hanging clearly below the local baseline. Consistency check only — not a repair.
+  const inBand = (p) => {
+    const c = (p.y0 + p.y1) / 2, b = baseAt(cx(p));
+    return c <= b + refH * 0.35 && c >= bandTop - refH * 0.35;
+  };
+
+  const kinds = parts.map(() => 'noise');
+  const markOrder = markParts.slice().sort((a, b) => a.x0 - b.x0);
+  const k = expected ? expected - digitParts.length : -1;
+  const structFit = !!expected && k >= 0 && k < markOrder.length && markOrder.length === k + 1 + 3;
+
+  let separatorStatus = markOrder.length ? 'ambiguous' : 'missing';
+  if (structFit) {
+    const sepPart = markOrder[k];
+    const leadZeros = markOrder.slice(0, k);
+    const tailZeros = markOrder.slice(k + 1);
+    const zerosOk = [...leadZeros, ...tailZeros].every(inBand);
+    const sepSmall = pw(sepPart) <= refH * 0.6 && ph(sepPart) <= refH * 0.85;
+    for (const p of digitParts) kinds[parts.indexOf(p)] = 'digit';
+    if (zerosOk && sepSmall) {
+      separatorStatus = 'heuristic';
+      for (const p of leadZeros) kinds[parts.indexOf(p)] = 'zero';
+      kinds[parts.indexOf(sepPart)] = 'comma';
+      for (const p of tailZeros) kinds[parts.indexOf(p)] = 'tail-zero';
+    } else {
+      // Structure fits but geometry is inconsistent: keep every mark unconverted for review.
+      separatorStatus = 'ambiguous';
+      for (const p of markOrder) kinds[parts.indexOf(p)] = 'tail-mark';
+      flags.add('separator-unconfirmed');
+    }
+  } else {
+    // No unique structural interpretation: never guess a separator, never delete a mark.
+    for (const p of digitParts) kinds[parts.indexOf(p)] = 'digit';
+    for (const p of markOrder) kinds[parts.indexOf(p)] = 'tail-mark';
+    if (markOrder.length) flags.add('separator-unconfirmed');
+  }
+  // Stray marks left of the first figure are noise (kept in parts, not deleted).
+  const firstFigX = Math.min(...digitParts.map((p) => p.x0));
+  for (const p of markOrder) if (p.x1 < firstFigX && kinds[parts.indexOf(p)] === 'tail-mark') kinds[parts.indexOf(p)] = 'noise';
+
+  const seq = parts.map((p, i) => ({ p, kind: kinds[i] })).sort((a, b) => a.p.x0 - b.p.x0);
+  const figs = seq.filter((x) => x.kind === 'digit' || x.kind === 'zero').map((x) => x.p);
 
   // 7) strike-through suspicion: a horizontal run much longer than one digit across the figures
   if (figs.length >= 2) {
@@ -289,13 +323,11 @@ export function segmentCell(cell, opts = {}) {
   }
 
   const res = finish(seq.map((x) => x.p), labels, w, seq.map((x) => x.kind));
-  const cnt = (k) => seq.filter((x) => x.kind === k).length;
+  const cnt = (kk) => seq.filter((x) => x.kind === kk).length;
   const leading = cnt('digit') + cnt('zero');
   if (expected && leading !== expected) flags.add('count-mismatch');
 
-  // Conservative review flags for structures that can look numerically
-  // plausible while actually being connected/broken marks or a guessed rule.
-  // They are intentionally not repairs: a human must inspect the crop.
+  // Conservative review flags. They are intentionally not repairs: a human must inspect the crop.
   const tailParts = seq.filter((x) => x.kind === 'tail-zero').map((x) => x.p);
   const commaParts = seq.filter((x) => x.kind === 'comma').map((x) => x.p);
   if (cnt('tail-zero') !== 3) flags.add('tail-count-mismatch');
@@ -314,9 +346,9 @@ export function segmentCell(cell, opts = {}) {
     structure: {
       digits: cnt('digit'), zeros: cnt('zero'), comma: cnt('comma') > 0,
       tailZeros: cnt('tail-zero'), leading, separatorStatus,
-      // Counts/geometry are hints only. Only the human review UI may later
-      // attach separate confirmed evidence; this producer never says confirmed.
-      tailZerosStatus: tailReview ? 'ambiguous' : (cnt('tail-zero') === 3 ? 'heuristic' : (tailIdx.length ? 'ambiguous' : 'missing')),
+      // Counts/geometry are hints only. Only the human review UI may later attach separate
+      // confirmed evidence; this producer never says confirmed.
+      tailZerosStatus: tailReview ? 'ambiguous' : (cnt('tail-zero') === 3 ? 'heuristic' : (markOrder.length ? 'ambiguous' : 'missing')),
     },
   };
 }
@@ -338,35 +370,6 @@ function splitByProfile(p, n, labels, w) {
   return bounds.map(([a0, a1]) => mkPart(labels, w, p.ids, p.box, a0, a1)).filter(Boolean);
 }
 
-/** Repairs the number of figures towards `k` (see segmentCell). Returns the new list of parts. */
-function fitFigureCount(list, k, refH, labels, w, flags) {
-  const figs = list.slice().sort((a, b) => a.x0 - b.x0);
-  while (figs.length > k) {                                  // too many: join the closest fragments
-    let best = -1, bestGap = Infinity;
-    for (let i = 0; i + 1 < figs.length; i++) {
-      const a = figs[i], b = figs[i + 1];
-      if (Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0) + 1 > refH * 1.3) continue;   // result would be too wide for one digit
-      const gap = b.x0 - a.x1 - 1;
-      if (gap < bestGap) { bestGap = gap; best = i; }
-    }
-    if (best < 0) break;
-    const a = figs[best], b = figs[best + 1];
-    const box = { x0: Math.min(a.box.x0, b.box.x0), y0: Math.min(a.box.y0, b.box.y0), x1: Math.max(a.box.x1, b.box.x1), y1: Math.max(a.box.y1, b.box.y1) };
-    figs.splice(best, 2, mkPart(labels, w, new Set([...a.ids, ...b.ids]), box, Math.min(a.cx0, b.cx0), Math.max(a.cx1, b.cx1)));
-    flags.add('merged-fragments');
-  }
-  while (figs.length < k) {                                  // too few: split the widest digit-like piece
-    let wi = -1, wv = 0;
-    figs.forEach((p, i) => { if (ph(p) >= refH * 0.6 && pw(p) > wv) { wv = pw(p); wi = i; } });
-    if (wi < 0 || wv < refH * 1.1) break;
-    const pcs = splitByProfile(figs[wi], 2, labels, w);
-    if (pcs.length < 2) break;
-    pcs.forEach((q) => { q.glued = true; });
-    figs.splice(wi, 1, ...pcs);
-    flags.add('split-glued');
-  }
-  return figs;
-}
 function finish(parts, labels, w, kinds) {
   return parts.map((p, i) => ({
     x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, count: p.count,
