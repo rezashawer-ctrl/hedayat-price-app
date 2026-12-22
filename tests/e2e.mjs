@@ -327,11 +327,11 @@ await t('21 Navigating to an uncached page offline serves the offline fallback (
 });
 await ctx.setOffline(false);
 
-await t('22 No external/CDN requests at any time; privacy: no storage written (localStorage/IndexedDB/cookies)', async () => {
+await t('22 No external/CDN requests at any time; privacy: only the local price-save key is stored (no cookies/IndexedDB)', async () => {
   if (externalReqs.length) throw new Error(externalReqs.join(', '));
-  const s = await page.evaluate(async () => ({ ls: localStorage.length, ss: sessionStorage.length, ck: document.cookie.length, idb: (await indexedDB.databases()).length }));
-  if (s.ls || s.ss || s.ck || s.idb) throw new Error(JSON.stringify(s));
-  return 'only same-origin requests; no browser storage used';
+  const s = await page.evaluate(async () => ({ keys: Object.keys(localStorage), ss: sessionStorage.length, ck: document.cookie.length, idb: (await indexedDB.databases()).length }));
+  if (s.keys.length !== 1 || s.keys[0] !== 'hedayat-price-state-v1' || s.ss || s.ck || s.idb) throw new Error(JSON.stringify(s));
+  return 'only same-origin requests; only local prices/date key stored';
 });
 
 await t('23 Console stayed free of errors for the whole desktop session', async () => {

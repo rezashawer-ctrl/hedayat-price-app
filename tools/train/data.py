@@ -57,7 +57,7 @@ def load_real(data_dir=DEFAULT_DIR):
                 if p.get('label') not in tuple(DIGITS): skip('no digit label (comma/noise/unlabeled)'); continue
                 if p.get('status') != 'verified': skip('not verified (auto proposal)'); continue
                 if p.get('flags'): skip('piece flagged ' + '/'.join(sorted(p['flags']))); continue
-                if cflags & {'unreadable', 'struck'}: skip('cell flagged unreadable/struck'); continue
+                if cflags & {'unreadable', 'struck', 'review'}: skip('cell flagged unreadable/struck/review'); continue
                 if p.get('kind') not in ('digit', 'zero'): skip('kind ' + str(p.get('kind'))); continue
                 if not p.get('crop'): skip('no crop stored'); continue
                 try: x = to_bin28(_decode_png(p['crop']))

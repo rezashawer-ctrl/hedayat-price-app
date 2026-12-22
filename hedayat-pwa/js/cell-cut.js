@@ -1,9 +1,10 @@
-﻿// Cuts the 24 price cells out of a rectified (perspective-corrected, illumination-normalised) table
+// Cuts the 24 price cells out of a rectified (perspective-corrected, illumination-normalised) table
 // and splits every cell into digit candidates. Pure functions on {width,height,data} grayscale images.
 //
 // Layout (per the user's sample): 3 vertical sections side by side, 8 rows each, 24 products:
 //   rightmost section = rows 1-8, middle = rows 9-16, leftmost = rows 17-24  (RTL reading order).
 import { inkMap, labelComponents } from './table-detect.js';
+import { isThreeDigitGrouping } from './price-groups.js';
 
 export const GRID = {
   sections: 3,
@@ -135,6 +136,7 @@ function otsu(data) {
   return thr;
 }
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
+const medianAvg = (a) => { const s = a.slice().sort((x, y) => x - y); if (!s.length) return 0; const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 // A "part" = a set of connected-component ids, optionally clipped to a column range [cx0, cx1].
 function mkPart(labels, w, ids, box, cx0, cx1) {
@@ -149,36 +151,98 @@ function mkPart(labels, w, ids, box, cx0, cx1) {
 }
 const pw = (p) => p.x1 - p.x0 + 1, ph = (p) => p.y1 - p.y0 + 1;
 
+// Geometry-only roles. Separator detection is deliberately separate from digit recognition:
+//   digit      tall stroke that sits on the baseline
+//   separator  compact mark that hangs below the baseline, or a short horizontal dash
+//   zero       small dot at mid height (Persian zero ۰)
+//   ambiguous  a small mark that is neither clearly a zero nor clearly a separator
+function geomRoles(refH, baseY, topY) {
+  const sepLike = (p) => {
+    const w_ = pw(p), h_ = ph(p);
+    if (w_ > refH * 0.95 || h_ > refH * 0.9) return false;
+    const low = p.y0 >= baseY - refH * 0.50;
+    const verticalish = h_ >= Math.max(refH * 0.28, w_ * 0.9);
+    const comma = low && verticalish && w_ <= refH * 0.8 && h_ <= refH * 0.9
+      && p.y1 >= baseY - refH * 0.10;
+    const dash = w_ >= Math.max(2.2 * h_, refH * 0.30) && h_ <= refH * 0.28 && w_ <= refH * 1.0
+      && p.y1 >= topY + refH * 0.20 && p.y1 >= baseY - refH * 0.15;
+    return comma || dash;
+  };
+  const zeroLike = (p) => {
+    if (sepLike(p)) return false;
+    const w_ = pw(p), h_ = ph(p);
+    if (h_ > refH * 0.6 || w_ > refH * 0.9) return false;
+    const asp = w_ / Math.max(1, h_);
+    if (asp < 0.35 || asp > 3.0) return false;
+    return p.y0 >= topY + refH * 0.12 && p.y1 <= baseY + refH * 0.5;
+  };
+  const digitStroke = (p) => ph(p) >= refH * 0.6 && !sepLike(p);
+  const role = (p) => (digitStroke(p) ? 'digit' : sepLike(p) ? 'separator' : zeroLike(p) ? 'zero' : 'ambiguous');
+  return { sepLike, zeroLike, digitStroke, role };
+}
+
+/** Splits wide tail marks that are two or more touching zero dots. */
+function splitWideMarks(marks, refH, labels, w) {
+  if (!marks.length) return [];
+  const narrow = marks.filter((p) => pw(p) <= refH * 0.45).map(pw);
+  const zeroW = Math.max(narrow.length ? median(narrow) : 0, refH * 0.28);
+  const out = [];
+  for (const p of marks) {
+    if (pw(p) > zeroW * 1.6 && pw(p) > refH * 0.45) {
+      const n = Math.min(3, Math.max(2, Math.floor(pw(p) / zeroW)));
+      const pcs = splitByProfile(p, n, labels, w);
+      if (pcs.length >= 2) { out.push(...pcs); continue; }
+    }
+    out.push(p);
+  }
+  return out;
+}
+
 /**
  * Splits one price cell into ordered pieces (left -> right, the reading order of Persian digits).
  * Piece kinds:
- *   'digit'      a digit-sized stroke group (may be a glued pair that was split)
- *   'zero'       a small dot BETWEEN digits  = Persian zero (۰), e.g. the middle of ۷۰۲
- *   'comma'      first mark after the last digit (thousands separator)
- *   'tail-zero'  the marks after the comma (the "۰۰۰" of "۷۰۲,۰۰۰")
- *   'tail-mark'  a lone mark after the last digit (comma or zeros; ambiguous)
- *   'noise'      stray mark before the first digit (ignored)
- * Returns {parts, empty, emptyReason, structure:{digits, zeros, comma, tailZeros, leading}, refH, thr}.
- * `leading` = number of digit+zero pieces before the comma, i.e. the number of figures written.
+ *   'digit'                a tall digit stroke (may be a glued pair that was split)
+ *   'zero'                 a small dot at mid height = Persian zero (۰), e.g. the middle of ۷۰۲
+ *   'comma'                a CONFIRMED thousands separator (comma / short dash / similar mark)
+ *   'separator-ambiguous'  a mark between groups that cannot be classified with certainty -> review
+ *   'tail-zero'            the zero dots of the rightmost three-digit group (the "۰۰۰" of "۷۰۲,۰۰۰")
+ *   'tail-mark'            a lone ambiguous mark after the last digit (kept for compatibility)
+ *   'noise'                stray mark before the first digit (ignored)
+ * Returns {parts, empty, emptyReason, structure, refH, thr}.
+ * `structure.leading` = number of figures read by the digit model (digits + zero dots).
+ * Separators are NEVER part of `leading` and are never sent to the digit model.
  */
 export function segmentCell(cell, opts = {}) {
   const { width: w, height: h, data } = cell;
   const thr = Math.min(200, Math.max(90, otsu(data) * 0.92));
   const bin = new Uint8Array(w * h);
   for (let i = 0; i < bin.length; i++) bin[i] = data[i] < thr ? 1 : 0;
+  // remove thin table-rule remnants that run along a cell edge (they can touch a zero digit)
+  for (let k = 0; k < 3; k++) {
+    for (const xx of [k, w - 1 - k]) {
+      if (xx < 0 || xx >= w) continue;
+      let cnt = 0; for (let y = 0; y < h; y++) cnt += bin[y * w + xx];
+      if (cnt >= h * 0.6) for (let y = 0; y < h; y++) bin[y * w + xx] = 0;
+    }
+    for (const yy of [k, h - 1 - k]) {
+      if (yy < 0 || yy >= h) continue;
+      let cnt = 0; for (let x = 0; x < w; x++) cnt += bin[yy * w + x];
+      if (cnt >= w * 0.6) for (let x = 0; x < w; x++) bin[yy * w + x] = 0;
+    }
+  }
   const { labels, comps } = labelComponents(bin, w, h);
   const flags = new Set();
-  const out = (extra) => ({ flags: [...flags], needsReview: false, expectedFigures: null, figuresOk: true, parts: [], empty: true, emptyReason: '', structure: { digits: 0, zeros: 0, comma: false, tailZeros: 0, leading: 0 }, refH: 0, thr, ...extra });
+  const emptyStructure = { digits: 0, zeros: 0, comma: false, separators: 0, separator: 'absent', groups: null, grouping: 'none', tailZeros: 0, tailComplete: false, leading: 0, figures: 0 };
+  const out = (extra) => ({ flags: [...flags], needsReview: false, expectedFigures: null, figuresOk: true, parts: [], empty: true, emptyReason: '', structure: { ...emptyStructure }, refH: 0, thr, ...extra });
 
   // 1) drop specks and leftovers of the table rules
   const minCount = Math.max(5, w * h * 0.0005);
-  const byId = new Map(comps.map((c) => [c.id, c]));
   let parts = [];
   for (const c of comps) {
     const cw = c.x1 - c.x0 + 1, ch = c.y1 - c.y0 + 1;
     const touches = c.x0 <= 0 || c.y0 <= 0 || c.x1 >= w - 1 || c.y1 >= h - 1;
     if (c.count < minCount) continue;
-    if (touches && ((cw >= w * 0.7 && ch <= 8) || (ch >= h * 0.7 && cw <= 8) || cw <= 3 || ch <= 3)) continue;
+    if (touches && ((cw >= w * 0.7 && ch <= 8) || (ch >= h * 0.7 && cw <= 8) || ((cw <= 2 || ch <= 2) && (ch >= h * 0.25 || cw >= w * 0.25)))) continue;
     parts.push(mkPart(labels, w, new Set([c.id]), c, 0, w));
   }
   parts = parts.filter(Boolean);
@@ -210,6 +274,32 @@ export function segmentCell(cell, opts = {}) {
     }
   }
 
+  // 3a) rebuild a digit that JPEG noise / faint ink broke into stacked fragments (no digit-like host yet)
+  let stacked = true;
+  while (stacked) {
+    stacked = false;
+    let best = null;
+    for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
+      const a = parts[i], b = parts[j];
+      const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + 1;
+      if (ox < 0.6 * Math.min(pw(a), pw(b))) continue;
+      const gap = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1) - 1;
+      if (gap > Math.max(2, refH * 0.25)) continue;
+      const hh = Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0) + 1;
+      const ww = Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0) + 1;
+      if (hh > refH * 1.7 || ww > refH * 1.3) continue;
+      if (!best || gap < best.gap) best = { i, j, gap };
+    }
+    if (!best) break;
+    const a = parts[best.i], b = parts[best.j];
+    const ids = new Set([...a.ids, ...b.ids]);
+    const box = { x0: Math.min(a.box.x0, b.box.x0), y0: Math.min(a.box.y0, b.box.y0), x1: Math.max(a.box.x1, b.box.x1), y1: Math.max(a.box.y1, b.box.y1) };
+    const mergedPart = mkPart(labels, w, ids, box, 0, w);
+    parts = parts.filter((_, k) => k !== best.i && k !== best.j);
+    if (mergedPart) parts.push(mergedPart);
+    stacked = true;
+  }
+
   // 3b) a digit drawn in two touching pieces (e.g. the two arms of ۷) -> one digit
   parts.sort((a, b) => a.x0 - b.x0);
   for (let i = 0; i + 1 < parts.length;) {
@@ -223,75 +313,201 @@ export function segmentCell(cell, opts = {}) {
     } else i++;
   }
 
-  // 4) split glued digits: a digit-like group much wider than a single digit
-  const singles = parts.filter((p) => isDigitLike(p) && pw(p) <= refH * 1.1).map(pw);
+  // 3c) baseline from tall strokes, then recover faint marks (light comma / light zero dot)
+  const tallNow = parts.filter((p) => ph(p) >= refH * 0.6);
+  const wideNow = tallNow.filter((p) => pw(p) >= refH * 0.5);
+  const baseY0 = medianAvg((wideNow.length ? wideNow : tallNow).map((p) => p.y1));
+  const topY0 = medianAvg((wideNow.length ? wideNow : tallNow).map((p) => p.y0));
+  const G0 = geomRoles(refH, baseY0, topY0);
+  const thrFaint = Math.min(230, thr + 25);
+  if (thrFaint > thr + 2) {
+    const fbin = new Uint8Array(w * h);
+    for (let i = 0; i < fbin.length; i++) fbin[i] = data[i] < thrFaint ? 1 : 0;
+    const F = labelComponents(fbin, w, h);
+    const minF = Math.max(3, Math.round(w * h * 0.0004));
+    for (const c of F.comps) {
+      if (c.count < minF) continue;
+      const cw = c.x1 - c.x0 + 1, ch = c.y1 - c.y0 + 1;
+      if (cw > refH * 0.9 || ch > refH * 0.9) continue;
+      const touches = c.x0 <= 0 || c.y0 <= 0 || c.x1 >= w - 1 || c.y1 >= h - 1;
+      if (touches && (cw >= w * 0.7 || ch >= h * 0.7 || ((cw <= 2 || ch <= 2) && (ch >= h * 0.25 || cw >= w * 0.25)))) continue;
+      let near = false;
+      for (const p of parts) {
+        if (c.x1 >= p.x0 - 2 && c.x0 <= p.x1 + 2 && c.y1 >= p.y0 - 2 && c.y0 <= p.y1 + 2) { near = true; break; }
+      }
+      if (near) continue;
+      if (c.y1 < topY0 - refH * 0.1 || c.y0 > baseY0 + refH * 0.45) continue;
+      const np = mkPart(F.labels, w, new Set([c.id]), c, 0, w);
+      if (!np) continue;
+      if (G0.role(np) !== 'zero' && G0.role(np) !== 'separator') continue;
+      parts.push(np);
+    }
+  }
+
+  // 4) split glued digits: a digit-like group much wider than a single digit.
+  // Separator-like marks are excluded here so a separator is never split into two digits.
+  const singles = parts.filter((p) => G0.digitStroke(p) && ph(p) >= refH * 0.75 && pw(p) <= refH * 1.1).map(pw);
   const digitW = singles.length ? median(singles) : refH * 0.7;
   const next = [];
   for (const p of parts) {
-    if (!isDigitLike(p) || pw(p) <= Math.max(digitW * 1.45, refH * 1.15)) { next.push(p); continue; }
-    const pcs = splitByProfile(p, Math.min(4, Math.max(2, Math.round(pw(p) / digitW))), labels, w);
+    const wide = pw(p) > Math.max(digitW * 1.6, refH * 1.15) || (pw(p) > refH * 1.1 && pw(p) / ph(p) > 1.35);
+    if (!G0.digitStroke(p) || !wide) { next.push(p); continue; }
+    const unit = Math.max(digitW, refH * 0.75);
+    const pcs = splitByProfile(p, Math.min(4, Math.max(2, Math.round(pw(p) / unit))), labels, w);
     pcs.forEach((q) => { q.glued = true; });
     next.push(...pcs); flags.add('split-glued');
   }
   parts = next.sort((a, b) => a.x0 - b.x0);
 
-  // 5) classify. A comma hangs BELOW the digits' baseline; zeros are small dots at mid height.
-  const wide = parts.filter((p) => isDigitLike(p) && pw(p) >= refH * 0.6);
-  const baseY = wide.length ? median(wide.map((p) => p.y1)) : median(parts.map((p) => p.y1));
-  const commaLike = (p) => pw(p) <= refH * 0.6 && ph(p) <= refH * 0.85 && p.y1 >= baseY + Math.max(2, refH * 0.12);
-  const tag = parts.map((p) => (isDigitLike(p) && !commaLike(p) ? 'digit' : 'mark'));
-  const first = tag.indexOf('digit'), last = tag.lastIndexOf('digit');
-  if (first < 0) return out({ emptyReason: 'no-digits', parts: finish(parts, labels, w, 'noise'), refH });
-  const kinds = tag.slice();
-  const tailIdx = [];
-  tag.forEach((k, i) => {
-    if (k !== 'mark') return;
-    if (i < first) kinds[i] = 'noise';
-    else if (i < last) kinds[i] = commaLike(parts[i]) ? 'noise' : 'zero';
-    else tailIdx.push(i);
-  });
-  // Marks after the last digit = [zeros of the figures] + comma + [tail zeros "000"].
-  // The comma is the mark that hangs lowest (largest bottom edge); a zero dot sits at mid height.
-  if (tailIdx.length) {
-    let at = tailIdx.findIndex((i) => commaLike(parts[i]));
-    if (at < 0 && tailIdx.length >= 2) {
-      const bots = tailIdx.map((i) => parts[i].y1), top = Math.max(...bots);
-      const second = Math.max(...bots.filter((_, j) => j !== bots.indexOf(top)));
-      if (top >= second + 1) at = bots.indexOf(top);
+  // 5) final geometry roles (after splitting) and layout classification
+  const tall2 = parts.filter((p) => ph(p) >= refH * 0.6);
+  const wide2 = tall2.filter((p) => pw(p) >= refH * 0.5);
+  const baseY = medianAvg((wide2.length ? wide2 : tall2).map((p) => p.y1));
+  const topY = medianAvg((wide2.length ? wide2 : tall2).map((p) => p.y0));
+  const G = geomRoles(refH, baseY, topY);
+  const sorted = parts.slice().sort((a, b) => a.x0 - b.x0);
+  const roles = sorted.map((p) => (p.glued ? 'digit' : G.role(p)));
+  const firstDigit = roles.indexOf('digit');
+  const lastDigit = roles.lastIndexOf('digit');
+  if (firstDigit < 0) return out({ emptyReason: 'no-digits', parts: finish(sorted, labels, w, 'noise'), refH });
+
+  let figParts = [], tailParts = [], sepParts = [], ambParts = [], noiseParts = [];
+  let sepBetween = false;
+  for (let i = 0; i < firstDigit; i++) noiseParts.push(sorted[i]);
+  for (let i = firstDigit; i <= lastDigit; i++) {
+    const p = sorted[i], r = roles[i];
+    if (r === 'digit' || r === 'zero') figParts.push(p);
+    else if (r === 'separator') { sepParts.push(p); if (i < lastDigit) sepBetween = true; }
+    else if (r === 'ambiguous') ambParts.push(p);
+    else noiseParts.push(p);
+  }
+  // Trailing marks after the last tall digit: compact marks are zero candidates. Pick the separator
+  // candidate that yields a valid three-digit right group; if none does, keep the first and review.
+  const trailing = [];
+  for (let i = lastDigit + 1; i < sorted.length; i++) trailing.push({ p: sorted[i], r: roles[i] });
+  const compact = (p) => pw(p) <= refH * 1.0 && ph(p) <= refH * 0.6;
+  for (const x of trailing) if (x.r !== "separator" && compact(x.p)) x.r = "zero";
+  const sepCands = trailing.map((x, i) => (x.r === "separator" ? i : -1)).filter((i) => i >= 0);
+  let sepIdx = -1;
+  if (sepCands.length) {
+    const expectedLead = opts.expectedFigures === undefined ? 3 : opts.expectedFigures;
+    const score = (ci) => {
+      let beforeCompact = 0, afterCompact = 0, bad = false;
+      for (let k = 0; k < trailing.length; k++) {
+        if (k === ci) continue;
+        if (k < ci) { if (compact(trailing[k].p)) beforeCompact++; else if (trailing[k].r !== "separator") bad = true; }
+        else { if (compact(trailing[k].p)) afterCompact++; else bad = true; }
+      }
+      if (bad || afterCompact !== 3) return -1;
+      const lead = figParts.length + beforeCompact;
+      if (lead < 1) return -1;
+      if (!sepBetween && expectedLead && lead !== expectedLead) return -1;
+      return 1000 - ci;
+    };
+    let bestScore = -1;
+    for (const ci of sepCands) { const sc = score(ci); if (sc > bestScore) { bestScore = sc; sepIdx = ci; } }
+    if (sepIdx < 0) sepIdx = sepCands[0];
+  }
+  if (sepIdx >= 0) {
+    for (let k = 0; k < trailing.length; k++) {
+      const p = trailing[k].p;
+      const r = trailing[k].r;
+      if (k === sepIdx) { sepParts.push(p); continue; }
+      if (k > sepIdx && compact(p)) { tailParts.push(p); continue; }
+      if (k < sepIdx && compact(p)) { figParts.push(p); continue; }
+      if (r === "zero") { if (k < sepIdx) figParts.push(p); else tailParts.push(p); continue; }
+      if (r === "separator" || r === "ambiguous") ambParts.push(p);
+      else noiseParts.push(p);
     }
-    if (at < 0) at = tailIdx.length >= 4 ? tailIdx.length - 4 : tailIdx.length >= 2 ? 0 : -1;
-    tailIdx.forEach((i, k) => { kinds[i] = at < 0 ? 'tail-mark' : k < at ? 'zero' : k === at ? 'comma' : 'tail-zero'; });
+    if (tailParts.length) tailParts = splitWideMarks(tailParts, refH, labels, w);
+  } else {
+    const zeros = trailing.filter((x) => x.r === "zero").map((x) => x.p);
+    const amb = trailing.filter((x) => x.r === "ambiguous" || x.r === "separator").map((x) => x.p);
+    const others = trailing.filter((x) => x.r !== "zero" && x.r !== "ambiguous" && x.r !== "separator").map((x) => x.p);
+    others.forEach((p) => noiseParts.push(p));
+    amb.forEach((p) => ambParts.push(p));
+    const splitZeros = splitWideMarks(zeros, refH, labels, w);
+    if (splitZeros.length === 3 && !amb.length) tailParts = splitZeros;
+    else if (splitZeros.length > 3) { tailParts = splitZeros; flags.add("review"); flags.add("tail-ambiguous"); }
+    else figParts.push(...splitZeros);
   }
 
-  // 6) figure count. HINT, not a rule: when the number of figures differs from the expected one,
-  //    try the plausible repair (merge touching fragments / split a too-wide piece). Set
-  //    opts.expectedFigures = null to disable; whatever remains wrong is flagged for review.
-  const expected = opts.expectedFigures === undefined ? 3 : opts.expectedFigures;
-  let figs = parts.filter((_, i) => kinds[i] === 'digit' || kinds[i] === 'zero');
-  if (expected) figs = fitFigureCount(figs, expected, refH, labels, w, flags);
-  const seq = parts.map((p, i) => ({ p, kind: kinds[i] })).filter((x) => x.kind !== 'digit' && x.kind !== 'zero');
-  figs.forEach((p) => seq.push({ p, kind: ph(p) >= refH * 0.6 ? 'digit' : 'zero' }));
-  seq.sort((a, b) => a.p.x0 - b.p.x0);
+  // 6) figure count hint. Company sheet prices are "three figures + 000"; a full number written
+  //    without separator/tail is NOT forced to three figures. Multi-group numbers are not forced either.
+  let expected = opts.expectedFigures === undefined ? null : opts.expectedFigures;
+  if (opts.expectedFigures === undefined) {
+    if (sepBetween) expected = null;
+    else if (sepParts.length > 0 || tailParts.length > 0) expected = 3;
+    else if (figParts.length > 3) expected = null;
+    else expected = 3;
+  }
+  if (expected) figParts = fitFigureCount(figParts, expected, refH, labels, w, flags);
 
-  // 7) strike-through suspicion: a horizontal run much longer than one digit across the figures
-  if (figs.length >= 2) {
-    const fx0 = Math.min(...figs.map((p) => p.x0)), fx1 = Math.max(...figs.map((p) => p.x1));
-    const fy0 = Math.min(...figs.map((p) => p.y0)), fy1 = Math.max(...figs.map((p) => p.y1));
-    const medW = median(figs.filter((p) => ph(p) >= refH * 0.6).map(pw)) || refH * 0.7;
+  // 7) final ordered sequence and grouping validation
+  const items = [];
+  figParts.forEach((p) => items.push({ p, kind: ph(p) >= refH * 0.6 ? 'digit' : 'zero' }));
+  tailParts.forEach((p) => items.push({ p, kind: 'tail-zero' }));
+  sepParts.forEach((p) => items.push({ p, kind: 'comma' }));
+  ambParts.forEach((p) => items.push({ p, kind: 'separator-ambiguous' }));
+  noiseParts.forEach((p) => items.push({ p, kind: 'noise' }));
+  items.sort((a, b) => a.p.x0 - b.p.x0);
+  const kinds = items.map((x) => x.kind);
+  const figKinds = new Set(['digit', 'zero', 'tail-zero']);
+  let groups = null;
+  if (sepParts.length > 0) {
+    groups = [];
+    let n = 0;
+    for (const k of kinds) {
+      if (k === 'comma') { groups.push(n); n = 0; }
+      else if (figKinds.has(k)) n++;
+    }
+    groups.push(n);
+  }
+  const hasAmb = ambParts.length > 0 || flags.has('separator-ambiguous');
+  let grouping = 'none';
+  if (hasAmb) grouping = 'ambiguous';
+  else if (sepParts.length > 0) {
+    const lastGroup = groups[groups.length - 1];
+    const tailOk = tailParts.length === 0 || (tailParts.length === 3 && lastGroup === 3);
+    grouping = isThreeDigitGrouping(groups) && tailOk ? 'three-digit' : 'invalid';
+  }
+  if (grouping === 'invalid') { flags.add('review'); flags.add('grouping-invalid'); }
+  if (hasAmb) { flags.add('review'); flags.add('separator-ambiguous'); }
+  if (sepParts.length > 0 && tailParts.length > 0 && tailParts.length !== 3) { flags.add('review'); flags.add('tail-incomplete'); }
+
+  // 8) strike-through suspicion: a horizontal run much longer than one digit across the figures
+  if (figParts.length >= 2) {
+    const fx0 = Math.min(...figParts.map((p) => p.x0)), fx1 = Math.max(...figParts.map((p) => p.x1));
+    const fy0 = Math.min(...figParts.map((p) => p.y0)), fy1 = Math.max(...figParts.map((p) => p.y1));
+    const medW = median(figParts.filter((p) => ph(p) >= refH * 0.6).map(pw)) || refH * 0.7;
     let best = 0;
     for (let y = fy0; y <= fy1; y++) { let run = 0; for (let x = fx0; x <= fx1; x++) { if (bin[y * w + x]) { run++; if (run > best) best = run; } else run = 0; } }
     if (best >= Math.max(2.2 * medW, 0.7 * (fx1 - fx0 + 1))) flags.add('struck?');
   }
 
-  const res = finish(seq.map((x) => x.p), labels, w, seq.map((x) => x.kind));
-  const cnt = (k) => seq.filter((x) => x.kind === k).length;
-  const leading = cnt('digit') + cnt('zero');
+  const digits = figParts.filter((p) => ph(p) >= refH * 0.6).length;
+  const zeros = figParts.length - digits;
+  const leading = figParts.length;
+  const tailZeros = tailParts.length;
+  const separator = hasAmb ? 'ambiguous' : sepParts.length ? 'confirmed' : 'absent';
+  const structure = {
+    digits, zeros, leading,
+    comma: sepParts.length > 0,
+    separators: sepParts.length,
+    separator,
+    groups,
+    grouping,
+    tailZeros,
+    tailComplete: tailZeros === 3,
+    figures: leading + tailZeros,
+  };
   if (expected && leading !== expected) flags.add('count-mismatch');
+  const res = finish(items.map((x) => x.p), labels, w, kinds);
   return {
     parts: res, empty: false, emptyReason: '', refH, thr, flags: [...flags], expectedFigures: expected || null,
     figuresOk: !expected || leading === expected,
-    needsReview: flags.has('count-mismatch') || flags.has('struck?') || flags.has('struck-line'),
-    structure: { digits: cnt('digit'), zeros: cnt('zero'), comma: cnt('comma') > 0, tailZeros: cnt('tail-zero'), leading },
+    needsReview: flags.has('count-mismatch') || flags.has('struck?') || flags.has('struck-line') || flags.has('review'),
+    structure,
   };
 }
 
@@ -315,6 +531,7 @@ function splitByProfile(p, n, labels, w) {
 /** Repairs the number of figures towards `k` (see segmentCell). Returns the new list of parts. */
 function fitFigureCount(list, k, refH, labels, w, flags) {
   const figs = list.slice().sort((a, b) => a.x0 - b.x0);
+  const clip = (p) => (p.glued ? [p.cx0, p.cx1] : [p.x0, p.x1]);
   while (figs.length > k) {                                  // too many: join the closest fragments
     let best = -1, bestGap = Infinity;
     for (let i = 0; i + 1 < figs.length; i++) {
@@ -325,14 +542,27 @@ function fitFigureCount(list, k, refH, labels, w, flags) {
     }
     if (best < 0) break;
     const a = figs[best], b = figs[best + 1];
-    const box = { x0: Math.min(a.box.x0, b.box.x0), y0: Math.min(a.box.y0, b.box.y0), x1: Math.max(a.box.x1, b.box.x1), y1: Math.max(a.box.y1, b.box.y1) };
-    figs.splice(best, 2, mkPart(labels, w, new Set([...a.ids, ...b.ids]), box, Math.min(a.cx0, b.cx0), Math.max(a.cx1, b.cx1)));
+    const shared = [...a.ids].some((id) => b.ids.has(id));
+    if (shared) {
+      // Two pieces of the SAME split component: merge the whole component back (never leave a duplicate piece).
+      const ids = new Set([...a.ids, ...b.ids]);
+      const group = figs.filter((p) => [...p.ids].some((id) => ids.has(id)));
+      const x0 = Math.min(...group.map((p) => clip(p)[0])), x1 = Math.max(...group.map((p) => clip(p)[1]));
+      const box = { x0: Math.min(...group.map((p) => p.box.x0)), y0: Math.min(...group.map((p) => p.box.y0)), x1: Math.max(...group.map((p) => p.box.x1)), y1: Math.max(...group.map((p) => p.box.y1)) };
+      const merged = mkPart(labels, w, ids, box, x0, x1);
+      const rest = figs.filter((p) => !group.includes(p));
+      figs.length = 0; figs.push(...rest, merged); figs.sort((p, q) => p.x0 - q.x0);
+    } else {
+      const box = { x0: Math.min(a.box.x0, b.box.x0), y0: Math.min(a.box.y0, b.box.y0), x1: Math.max(a.box.x1, b.box.x1), y1: Math.max(a.box.y1, b.box.y1) };
+      const c0 = Math.min(clip(a)[0], clip(b)[0]), c1 = Math.max(clip(a)[1], clip(b)[1]);
+      figs.splice(best, 2, mkPart(labels, w, new Set([...a.ids, ...b.ids]), box, c0, c1));
+    }
     flags.add('merged-fragments');
   }
   while (figs.length < k) {                                  // too few: split the widest digit-like piece
     let wi = -1, wv = 0;
     figs.forEach((p, i) => { if (ph(p) >= refH * 0.6 && pw(p) > wv) { wv = pw(p); wi = i; } });
-    if (wi < 0 || wv < refH * 1.1) break;
+    if (wi < 0 || wv < refH * 1.25) break;
     const pcs = splitByProfile(figs[wi], 2, labels, w);
     if (pcs.length < 2) break;
     pcs.forEach((q) => { q.glued = true; });
@@ -402,5 +632,3 @@ export function extractPriceCells(rect, opts = {}) {
   for (const c of result) c.seg = segmentCell(c.image, opts.seg || {});
   return { cells: result, rules, info };
 }
-
-

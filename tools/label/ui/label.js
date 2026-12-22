@@ -52,7 +52,7 @@ async function refreshList() {
 }
 
 // ------------------------------------------------------------------ new sheet
-const ready = () => $('file').files[0] && $('writer').value.trim();
+const ready = () => $('file').files[0] && $('writer').value.trim() && $('consent').checked;
 const checkPrices = () => {
   const r = L.parsePrices($('prices').value);
   const box = $('priceMsg'); box.textContent = '';
@@ -63,6 +63,7 @@ const checkPrices = () => {
 const updateBtn = () => { $('processBtn').disabled = !ready() || !$('prices').value.trim(); };
 for (const id of ['file', 'writer', 'prices', 'date']) $(id).addEventListener('input', () => { if (id === 'prices') checkPrices(); updateBtn(); });
 $('file').addEventListener('change', updateBtn);
+$('consent').addEventListener('change', updateBtn);
 
 $('processBtn').addEventListener('click', async () => {
   const pr = checkPrices();
@@ -87,7 +88,7 @@ $('processBtn').addEventListener('click', async () => {
     });
     rec = {
       version: L.VERSION, id, imageSha256: sha, imageName: file.name, writer: $('writer').value.trim(), date: $('date').value.trim(), notes: '',
-      split: null, prices: pr.prices, cells: L.labelCells(cells, pr.prices),
+      consent: true, split: null, prices: pr.prices, cells: L.labelCells(cells, pr.prices),
     };
     rec.cells.forEach((c, i) => { c.image = cells[i].image; c.imageSize = cells[i].imageSize; });
     dirty = true; showEditor();
@@ -100,13 +101,14 @@ $('processBtn').addEventListener('click', async () => {
 async function openSaved(id) {
   rec = await api('GET', `/api/sheets/${encodeURIComponent(id)}`);
   imageBlob = null; dirty = false; showEditor();
+  $('consentEdit').checked = rec.consent === true;
 }
 
 // ------------------------------------------------------------------ editor
 function setCell(i, next) { rec.cells[i] = { ...next, image: rec.cells[i].image, imageSize: rec.cells[i].imageSize }; dirty = true; renderCell(i); }
 const STATUS_FA = { auto: 'خودکار (تأیید نشده)', verified: 'تأییدشده', edited: 'اصلاح‌شده', 'count-mismatch': 'تعداد رقم نمی‌خواند', 'missing-ink': 'قیمت دارد ولی خانه خالی دیده شد', 'unexpected-ink': 'قیمت ندارد ولی نوشته دارد', 'no-price': 'بدون قیمت', unlabeled: 'برچسب‌نخورده' };
-const KIND_FA = { digit: 'رقم', zero: 'صفر', comma: 'ویرگول', 'tail-zero': 'صفر انتها', 'tail-mark': 'علامت', noise: 'نویز' };
-const KIND_CLS = { digit: 'digit', zero: 'zero', comma: 'comma', 'tail-zero': 'tail', 'tail-mark': 'tail', noise: 'noise' };
+const KIND_FA = { digit: 'رقم', zero: 'صفر', comma: 'جداکننده', 'separator-ambiguous': 'جداکنندهٔ مبهم', 'tail-zero': 'صفر انتها', 'tail-mark': 'علامت', noise: 'نویز' };
+const KIND_CLS = { digit: 'digit', zero: 'zero', comma: 'comma', 'separator-ambiguous': 'comma', 'tail-zero': 'tail', 'tail-mark': 'tail', noise: 'noise' };
 
 function renderCell(i) {
   const c = rec.cells[i];
@@ -126,7 +128,7 @@ function renderCell(i) {
     const pe = document.createElement('div'); pe.className = `piece p-${p.status}`;
     if (p.crop) { const im = new Image(); im.src = p.crop; pe.append(im); }
     pe.append(Object.assign(document.createElement('div'), { className: 'kind', textContent: `${KIND_FA[p.kind] || p.kind}${p.label != null ? ' ← ' + (p.label === 'comma' ? '،' : p.label === 'noise' ? 'نویز' : p.label) : ''}` }));
-    if (L.isFigure(p) || p.label !== null) {
+    if (L.isFigure(p) || p.label !== null || p.kind === 'separator-ambiguous') {
       const keys = document.createElement('div'); keys.className = 'keys';
       for (const d of L.DIGITS) { const b = Object.assign(document.createElement('button'), { type: 'button', textContent: d }); if (p.label === d) b.className = 'on'; b.onclick = () => setCell(i, L.setPieceLabel(rec.cells[i], j, d)); keys.append(b); }
       for (const [lab, txt] of [['comma', '،'], ['noise', '✕']]) { const b = Object.assign(document.createElement('button'), { type: 'button', textContent: txt, title: lab }); if (p.label === lab) b.className = 'on'; b.onclick = () => setCell(i, L.setPieceLabel(rec.cells[i], j, lab)); keys.append(b); }
@@ -142,17 +144,19 @@ function renderCell(i) {
   });
   box.append(pcs);
   const cf = document.createElement('div'); cf.className = 'cell-flags';
-  for (const [f, t] of [['unreadable', 'کل خانه ناخوانا'], ['struck', 'کل خانه خط‌خورده']]) {
+  for (const [f, t] of [['unreadable', 'کل خانه ناخوانا'], ['struck', 'کل خانه خط‌خورده'], ['review', 'نیاز به بازبینی']]) {
     const lb = document.createElement('label'); const cb = Object.assign(document.createElement('input'), { type: 'checkbox', checked: (c.flags || []).includes(f) });
     cb.onchange = () => { const s = new Set(c.flags || []); cb.checked ? s.add(f) : s.delete(f); setCell(i, { ...rec.cells[i], flags: [...s] }); }; lb.append(cb, t); cf.append(lb);
   }
   const vb = Object.assign(document.createElement('button'), { type: 'button', textContent: 'تأیید این خانه', className: 'primary' }); vb.onclick = () => setCell(i, L.verifyCell(rec.cells[i]));
-  cf.append(vb); box.append(cf);
+  const rb = Object.assign(document.createElement('button'), { type: 'button', textContent: 'بازبینی دوباره' }); rb.onclick = () => setCell(i, L.reopenCell(rec.cells[i]));
+  cf.append(vb, rb); box.append(cf);
 }
 
 function showEditor() {
   $('editor').hidden = false; $('cells').textContent = '';
   $('edTitle').textContent = `برگه: ${rec.id} — نویسنده: ${rec.writer}`;
+  $('consentEdit').checked = rec.consent === true;
   rec.cells.forEach((_, i) => renderCell(i));
   $('editor').scrollIntoView();
 }
@@ -161,6 +165,7 @@ $('verifyAll').addEventListener('click', () => { rec.cells.forEach((c, i) => { i
 
 $('saveBtn').addEventListener('click', async () => {
   try {
+    rec.consent = $('consentEdit').checked;
     const problems = L.validateSheet(rec);
     if (problems.length) { $('saveMsg').textContent = problems[0]; return; }
     if (imageBlob) {

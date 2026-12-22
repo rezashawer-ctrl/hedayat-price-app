@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rectifyTable, applyH } from '../js/table-detect.js';
 import { cutCells, extractPriceCells } from '../js/cell-cut.js';
+import { decideCellPrice } from '../js/price-sheet.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dirs = [path.join(root, 'tests', 'synthetic'), path.join(root, 'samples')];
@@ -65,6 +66,15 @@ for (const dir of dirs) {
         if (shouldBeEmpty) { if (!c.seg.empty) badStruct.push(`#${i + 1} not empty`); }
         else if (c.seg.empty || c.seg.structure.leading !== 3) badStruct.push(`#${i + 1} leading=${c.seg.structure.leading}${c.seg.empty ? ' empty:' + c.seg.emptyReason : ''}`);
       });
+      // figure pieces must never overlap (a split digit must not leave a duplicate piece)
+      full.cells.forEach((c) => {
+        const figs = c.seg.parts.filter((p) => p.kind === 'digit' || p.kind === 'zero');
+        for (let a = 0; a < figs.length; a++) for (let b = a + 1; b < figs.length; b++) {
+          const A = figs[a], B = figs[b];
+          const ow = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0) + 1, oh = Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0) + 1;
+          if (ow > 1 && oh > 1) badStruct.push(`#${c.index + 1} overlapping figures`);
+        }
+      });
       rec.structure = badStruct.length ? badStruct : 'all 24 ok';
       rec.digitsPerCell = full.cells.map((c) => c.seg.empty ? 0 : c.seg.structure.leading);
       rec.ok = cut.cells.length === 24 && (!truth || hit === 24) && !badStruct.length;
@@ -80,8 +90,25 @@ for (const dir of dirs) {
   }
 }
 fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 1));
+// decision rule: never propose a price when the digit count or confidence is uncertain
+const cell = (structure, empty = false) => ({ empty, emptyReason: empty ? 'dash' : '', structure });
+const st3 = { leading: 3, comma: true, tailZeros: 3 };
+const cases = [
+  ['count mismatch -> no price', cell(st3), { text: '12', confidence: 90 }, '', /نمی‌خواند/],
+  ['low confidence -> no price', cell(st3), { text: '702', confidence: 60 }, '', /اطمینان OCR کم/],
+  ['no text -> no price', cell(st3), { text: '', confidence: 0 }, '', /خوانده نشد/],
+  ['empty cell -> no price', cell(st3, true), { text: '702', confidence: 99 }, '', /خط تیره/],
+  ['count ok + confident + tail -> price', cell(st3), { text: '702', confidence: 70 }, '702000', /پیشنهاد OCR/],
+  ['count ok + confident, no tail -> raw price', cell({ leading: 3, comma: false, tailZeros: 0 }), { text: '702', confidence: 70 }, '702', /ساختار/],
+];
+let decBad = 0;
+for (const [name, c, r, wantPrice, noteRe] of cases) {
+  const d = decideCellPrice(c, r);
+  if (d.price !== wantPrice || !noteRe.test(d.note)) { decBad++; console.log('FAIL decision:', name, JSON.stringify(d)); }
+}
+if (!decBad) console.log(`PASS price decision rule (${cases.length} cases)`);
 console.log(`\n${total - bad}/${total} cases passed`);
-process.exit(bad ? 1 : 0);
+process.exit(bad || decBad ? 1 : 0);
 
 function invert3(m) {
   const [a, b, c, d, e, f, g, h, i] = m;

@@ -18,7 +18,7 @@
   <h2>۱) برگهٔ جدید</h2>
   <div class="row">
     <label>عکس برگه <input id="file" type="file" accept="image/*"></label>
-    <label>نویسنده (کد یا نام؛ الزامی) <input id="writer" type="text" placeholder="مثلاً ali"></label>
+    <label>کد مستعار نویسنده (الزامی؛ نام واقعی ننویسید) <input id="writer" type="text" placeholder="مثلاً w01"></label>
     <label>تاریخ برگه <input id="date" type="text" placeholder="1405/09/26"></label>
     <label>شناسه <input id="sheetId" type="text" placeholder="خودکار"></label>
   </div>
@@ -26,6 +26,7 @@
     <textarea id="prices" rows="4" dir="ltr" placeholder="702,000 506,000 741,000 ... -"></textarea>
   </label>
   <div id="priceMsg" class="msg"></div>
+  <label class="consent"><input id="consent" type="checkbox"> صاحب تصویر با استفاده از این عکس و برچسب‌هایش برای آموزش OCR موافقت کرده است. عکس فقط روی همین رایانه می‌ماند.</label>
   <div class="row">
     <button id="processBtn" type="button" disabled>تشخیص جدول و برش ۲۴ خانه</button>
     <span id="procMsg" class="muted"></span>
@@ -42,6 +43,7 @@
     <div class="row">
       <strong id="edTitle"></strong>
       <button id="verifyAll" type="button">تأیید همهٔ خانه‌های «خودکار»</button>
+      <label class="consent"><input id="consentEdit" type="checkbox"> رضایت ثبت شده است</label>
       <button id="saveBtn" type="button" class="primary">ذخیره در JSON محلی</button>
       <button id="deleteBtn" type="button" class="danger">انتقال برگه به سطل (trash)</button>
       <span id="saveMsg" class="muted"></span>

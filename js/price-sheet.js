@@ -63,31 +63,57 @@ export async function extractCells(file, opts = {}) {
 }
 
 /**
- * Step 2: proposes a price for every cell using the offline Tesseract worker on the cleaned figures.
- * The expected written form in the company sheet is "three figures + ,000" (e.g. ۷۰۲,۰۰۰): when exactly
- * three figures were read and the cell shows the comma + three marks, ×1000 is applied and flagged.
- * Anything else is passed through unchanged with a warning so the user decides.
+ * Pure decision for one cell: should OCR propose a price, or ask for human confirmation?
+ * A price is proposed ONLY when:
+ *   - the number of read digits equals the number of written figures found by segmentation, AND
+ *   - the OCR confidence is at least minConfidence (default 65: conservative, because Tesseract's
+ *     confidence is not calibrated for handwriting).
+ * Otherwise the price stays empty and the cell is marked "needs human confirmation".
  */
-export async function readCells(cells, ocrModule, onProgress = () => {}) {
+export function needsReviewForSeparator(st = {}) {
+  if (st.separator === 'ambiguous' || st.grouping === 'ambiguous' || st.grouping === 'invalid') return 'ساختار جداکننده یا گروه‌بندی سه‌رقمی مبهم است؛ نیاز به تأیید انسانی دارد.';
+  if (st.separator === 'confirmed' && st.tailZeros > 0 && st.tailZeros !== 3) return 'گروه صفرهای انتها کامل نیست؛ نیاز به تأیید انسانی دارد.';
+  if (st.separator === 'absent' && st.tailZeros > 0 && st.tailZeros !== 3) return 'صفرهای انتها کامل نیست؛ نیاز به تأیید انسانی دارد.';
+  return '';
+}
+
+export function decideCellPrice(c, r, minConfidence = 65) {
+  const st0 = c.structure || {};
+  const st = {
+    ...st0,
+    separator: st0.separator ?? (st0.comma ? 'confirmed' : 'absent'),
+    grouping: st0.grouping ?? (st0.comma ? 'three-digit' : 'none'),
+    tailComplete: st0.tailComplete ?? (st0.tailZeros >= 3),
+  };
+  const text = r.text || '';
+  const conf = Math.round(r.confidence || 0);
+  if (c.empty) return { price: '', note: c.emptyReason === 'dash' ? 'در عکس خط تیره یا خالی است؛ قیمتی ثبت نشد.' : 'خانه خالی است.' };
+  if (!text) return { price: '', note: 'عدد خوانده نشد؛ نیاز به تأیید انسانی دارد.' };
+  if (c.needsReview || (c.seg && c.seg.needsReview) || (c.flags || []).includes('review')) return { price: '', note: 'این خانه علامت نیاز به بازبینی دارد؛ نیاز به تأیید انسانی دارد.' };
+  const sepNote = needsReviewForSeparator(st);
+  if (sepNote) return { price: '', note: sepNote };
+  if (st.leading && text.length !== st.leading) return { price: '', note: `تعداد رقم‌های خوانده‌شده (${text.length}) با شکل نوشته‌شده (${st.leading} رقم) نمی‌خواند؛ نیاز به تأیید انسانی دارد.` };
+  if ((r.confidence || 0) < minConfidence) return { price: '', note: `اطمینان OCR کم است (${conf}٪)؛ نیاز به تأیید انسانی دارد.` };
+  const tail = st.tailZeros > 0 ? '0'.repeat(Number(st.tailZeros)) : '';
+  if (st.separator === 'confirmed' && st.tailZeros >= 3) return { price: text + tail, note: `پیشنهاد OCR (اطمینان ${conf}٪)؛ با تصویر خانه مقایسه کنید.` };
+  if (st.separator === 'absent' && st.tailZeros >= 3) return { price: text + tail, note: `پیشنهاد OCR (اطمینان ${conf}٪)؛ جداکننده تشخیص داده نشد؛ با تصویر خانه مقایسه کنید.` };
+  const noSep = st.separator === "absent" ? "جداکننده تشخیص داده نشد؛ " : "";
+  return { price: text, note: `پیشنهاد OCR (اطمینان ${conf}٪)؛ ${noSep}ساختار «،۰۰۰» تشخیص داده نشد؛ بررسی کنید.` };
+}
+
+/**
+ * Step 2: proposes a price for every cell using the offline Tesseract worker on the cleaned figures.
+ * The expected written form in the company sheet is "three figures + ,000" (e.g. ۷۰۲,۰۰۰).
+ * See decideCellPrice for the strict rule; nothing is applied automatically.
+ */
+export async function readCells(cells, ocrModule, onProgress = () => {}, opts = {}) {
+  const minConfidence = opts.minConfidence ?? 65;
   const jobs = cells.map((c) => (c.empty ? null : leadingImage(c.image, c.seg)));
   const canv = jobs.map((j) => (j ? readerCanvas(j) : null));
   const read = await ocrModule.recognizeCanvases(canv, onProgress);
   return cells.map((c, i) => {
     const r = read[i];
-    const st = c.structure;
-    let price = '', note = '';
-    if (c.empty) {
-      note = c.emptyReason === 'dash' ? 'در عکس خط تیره یا خالی است؛ قیمتی ثبت نشد.' : 'خانه خالی است.';
-    } else if (!r.text) {
-      note = 'عدد خوانده نشد؛ لطفاً با نگاه به تصویر خانه وارد کنید.';
-    } else if (r.text.length === 3 && st.comma && st.tailZeros >= 2) {
-      price = r.text + '000';
-      note = 'رقم‌ها خوانده شد و «،۰۰۰» اضافه شد؛ با تصویر خانه مقایسه کنید.';
-    } else {
-      price = r.text;
-      note = `تعداد رقم‌های خوانده‌شده (${r.text.length}) با شکل نوشته‌شده (${st.leading} رقم) نمی‌خواند؛ بررسی کنید.`;
-    }
-    if (price && st.leading && r.text.length && r.text.length !== st.leading) note = `تعداد رقم‌ها نامطمئن است (تصویر ${st.leading}، خوانده‌شده ${r.text.length})؛ بررسی کنید.`;
-    return { index: c.index, price, note, confidence: r.confidence, raw: r.text };
+    const d = decideCellPrice(c, r, minConfidence);
+    return { index: c.index, price: d.price, note: d.note, confidence: r.confidence, raw: r.text };
   });
 }

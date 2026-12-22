@@ -1,7 +1,7 @@
 ﻿import { PRODUCTS, ORIGINAL_PRICES } from './layout.js';
 import { createRenderer } from './renderer.js';
 import { digitsOnly, toPersianDigits, toLatinDigits } from './digits.js';
-import { MONTHS, todayJalali, monthLength, formatJalali } from './jalali.js';
+import { MONTHS, todayJalali, monthLength, formatJalali, isValid } from './jalali.js';
 import { jpegToPdf } from './pdf.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,6 +13,29 @@ const state = {
 let renderer = null;
 let lastDraw = null;
 let rafPending = false;
+const STORAGE_KEY = 'hedayat-price-state-v1';
+
+// Prices and date are kept in this device's browser storage so the next night starts from
+// the last registered prices instead of the original poster.
+function loadSavedState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (Array.isArray(data.prices) && data.prices.length === PRODUCTS.length) {
+      state.prices = data.prices.map((v) => digitsOnly(v).slice(0, 10));
+    }
+    if (data.date && isValid(Number(data.date.y), Number(data.date.m), Number(data.date.d))) {
+      state.date = { y: Number(data.date.y), m: Number(data.date.m), d: Number(data.date.d) };
+    }
+  } catch { /* storage unavailable or bad data: use defaults */ }
+}
+function persistState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ prices: state.prices, date: state.date }));
+  } catch { /* storage unavailable: keep working without persistence */ }
+}
+loadSavedState();
 
 // ------------------------------------------------------------------ helpers
 let toastTimer = 0;
@@ -28,6 +51,7 @@ const dateText = () => formatJalali(state.date);
 const fileStem = () => `hedayat-price-${toLatinDigits(dateText()).replace(/\//g, '-')}`;
 
 function scheduleRender() {
+  persistState();
   if (!renderer || rafPending) return;
   rafPending = true;
   requestAnimationFrame(() => {
@@ -136,6 +160,66 @@ async function sharePoster() {
   } catch (e) {
     if (e && e.name === 'AbortError') return;
     toast('اشتراک‌گذاری ممکن نشد. از «دریافت JPG» استفاده کنید و فایل را از گالری ارسال کنید.', 8000);
+  }
+}
+
+// ------------------------------------------------------------------ percent tools
+function parsePercent(raw) {
+  const s = toLatinDigits(raw).replace(/[٫،]/g, '.').replace(/[^0-9.]/g, '');
+  if (!s || (s.match(/\./g) || []).length > 1) return NaN;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+function scalePrices(prices, factor) {
+  return prices.map((v) => {
+    const d = digitsOnly(v);
+    if (!d) return '';
+    return String(Math.round(Number(d) * factor));
+  });
+}
+let lastFocus = null;
+function openModal(modalId, inputId, errorId) {
+  lastFocus = document.activeElement;
+  const m = $(modalId);
+  show($(errorId), '');
+  $(inputId).value = '';
+  m.hidden = false;
+  setTimeout(() => $(inputId).focus(), 0);
+}
+function closeModal(modalId) {
+  $(modalId).hidden = true;
+  if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  lastFocus = null;
+}
+function applyIncrease() {
+  const pct = parsePercent($('increasePercent').value);
+  if (!(pct > 0 && pct <= 1000)) { show($('increaseError'), 'درصد را بزرگ‌تر از ۰ و حداکثر ۱۰۰۰ وارد کنید.'); return; }
+  if (!state.prices.some((p) => digitsOnly(p))) { show($('increaseError'), 'هیچ قیمتی برای افزایش وجود ندارد.'); return; }
+  setPrices(scalePrices(state.prices, 1 + pct / 100));
+  closeModal('increaseModal');
+  toast(`همهٔ قیمت‌ها ${toPersianDigits(String(pct))}٪ افزایش یافتند و ذخیره شدند.`);
+}
+async function applyDiscount() {
+  const pct = parsePercent($('discountPercent').value);
+  if (!(pct > 0 && pct <= 100)) { show($('discountError'), 'درصد تخفیف را بزرگ‌تر از ۰ و حداکثر ۱۰۰ وارد کنید.'); return; }
+  if (!state.prices.some((p) => digitsOnly(p))) { show($('discountError'), 'هیچ قیمتی برای تخفیف وجود ندارد.'); return; }
+  if (!renderer) { show($('discountError'), 'پوستر آماده نیست؛ دوباره تلاش کنید.'); return; }
+  const btn = $('discountApply');
+  btn.disabled = true;
+  const discounted = scalePrices(state.prices, 1 - pct / 100);
+  try {
+    // Draw the discounted prices on the same canvas, export them, then put the real prices back.
+    renderer.render({ prices: discounted, dateText: dateText() });
+    const blob = await renderer.toJpegBlob(0.95);
+    saveBlob(blob, 'خروجی تخفیف دار.jpg');
+    closeModal('discountModal');
+    toast(`خروجی تخفیف دار با ${toPersianDigits(String(pct))}٪ تخفیف ذخیره شد. قیمت‌های اصلی تغییر نکردند.`);
+  } catch (e) {
+    show($('discountError'), `خطا در ساخت تصویر تخفیف: ${e && e.message ? e.message : e}`);
+  } finally {
+    btn.disabled = false;
+    lastDraw = renderer.render({ prices: state.prices, dateText: dateText() });
+    window.__hedayat.lastDraw = lastDraw;
   }
 }
 
@@ -390,6 +474,21 @@ async function init() {
   $('btnJpg').addEventListener('click', exportJpg);
   $('btnPdf').addEventListener('click', exportPdf);
   $('btnShare').addEventListener('click', sharePoster);
+  $('btnDiscount').addEventListener('click', () => openModal('discountModal', 'discountPercent', 'discountError'));
+  $('discountCancel').addEventListener('click', () => closeModal('discountModal'));
+  $('discountApply').addEventListener('click', applyDiscount);
+  $('discountPercent').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); applyDiscount(); } });
+  $('increaseBtn').addEventListener('click', () => openModal('increaseModal', 'increasePercent', 'increaseError'));
+  $('increaseCancel').addEventListener('click', () => closeModal('increaseModal'));
+  $('increaseApply').addEventListener('click', applyIncrease);
+  $('increasePercent').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); applyIncrease(); } });
+  $('increaseModal').addEventListener('click', (e) => { if (e.target === $('increaseModal')) closeModal('increaseModal'); });
+  $('discountModal').addEventListener('click', (e) => { if (e.target === $('discountModal')) closeModal('discountModal'); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('increaseModal').hidden) closeModal('increaseModal');
+    if (!$('discountModal').hidden) closeModal('discountModal');
+  });
   setupPwa();
   try {
     renderer = await createRenderer($('poster'));
@@ -398,7 +497,7 @@ async function init() {
     scheduleRender();
   } catch (e) {
     show($('loadError'), `خطا در بارگذاری پوستر: ${e.message}`);
-    ['btnJpg', 'btnPdf', 'btnShare'].forEach((id) => { $(id).disabled = true; });
+    ['btnJpg', 'btnPdf', 'btnShare', 'btnDiscount'].forEach((id) => { $(id).disabled = true; });
   }
 }
 init();

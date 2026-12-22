@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-17T11:16:41.324Z",
+  "date": "2026-12-18T15:06:50.698Z",
   "passed": 26,
   "failed": 0,
   "results": [
@@ -11,7 +11,7 @@
     {
       "name": "02 Service worker activates and precache completes (\"ready for offline\")",
       "ok": true,
-      "detail": "hedayat-554c9cdb875e (33 files)"
+      "detail": "hedayat-b4d92c7928ed (36 files)"
     },
     {
       "name": "03 Manifest + icons valid; Chrome reports no installability errors",
@@ -21,7 +21,7 @@
     {
       "name": "04 Jalali date conversion is correct (known dates) and shown in Persian digits",
       "ok": true,
-      "detail": "۱۴۰۵/۰۹/۲۶"
+      "detail": "۱۴۰۵/۰۹/۲۷"
     },
     {
       "name": "05 Date selects change the date on the poster text source",
@@ -101,7 +101,7 @@
     {
       "name": "20 AIRPLANE MODE: JPG + PDF export and edit still work offline",
       "ok": true,
-      "detail": "hedayat-price-1405-09-26.jpg, hedayat-price-1405-09-26.pdf"
+      "detail": "hedayat-price-1405-09-27.jpg, hedayat-price-1405-09-27.pdf"
     },
     {
       "name": "21 Navigating to an uncached page offline serves the offline fallback (no crash)",
@@ -131,7 +131,7 @@
     {
       "name": "25 New version: update bar appears, accepting it activates new SW and deletes the OLD cache",
       "ok": true,
-      "detail": "hedayat-554c9cdb875e replaced by hedayat-ba5d1a1a962a"
+      "detail": "hedayat-b4d92c7928ed replaced by hedayat-d8abf458a4e9"
     }
   ]
 }

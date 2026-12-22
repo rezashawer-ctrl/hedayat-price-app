@@ -11,6 +11,7 @@ import * as L from '../tools/label/label-logic.js';
 import { createLabelServer } from '../tools/label/server.mjs';
 import { rectifyTable } from '../js/table-detect.js';
 import { extractPriceCells } from '../js/cell-cut.js';
+import { isPrivatePath, checkRepo } from '../tools/check-private.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let pass = 0, fail = 0;
@@ -62,16 +63,24 @@ await t('flags: glued / unreadable / struck toggle; unknown flag rejected; flagg
   const bad = { ...c, flags: ['unreadable'] }; ok(!L.trainable(bad.pieces[0], bad));
 });
 await t('auto (unverified) labels are not trainable', () => { const c = L.autoLabelCell(cell3(), '702000'); ok(!c.pieces.some((p) => L.trainable(p, c))); });
+await t('reopenCell keeps labels but makes them unverified; review flag excludes from training', () => {
+  let c = L.verifyCell(L.autoLabelCell(cell3(), '702000'));
+  ok(L.trainable(c.pieces[0], c));
+  const r = L.reopenCell(c); eq(r.status, 'unlabeled'); eq(r.pieces[0].label, '7'); eq(r.pieces[0].status, 'auto'); ok(!L.trainable(r.pieces[0], r));
+  const rev = { ...c, flags: ['review'] }; ok(!L.trainable(rev.pieces[0], rev));
+});
 
 // ------------------------------------------------------------ validation
 const mkSheet = (id, writer, extra = {}) => {
   const prices = L.parsePrices(P24).prices;
   const cells = prices.map((p, i) => L.autoLabelCell(L.cellFromSegmentation(i, seg(['digit', 'zero', 'digit', 'comma', 'tail-zero', 'tail-zero', 'tail-zero'])), p));
-  return { version: 1, id, imageSha256: crypto.createHash('sha256').update(id).digest('hex'), imageName: id + '.jpg', writer, date: '', notes: '', split: null, prices, cells, ...extra };
+  return { version: 1, id, imageSha256: crypto.createHash('sha256').update(id).digest('hex'), imageName: id + '.jpg', writer, date: '', notes: '', consent: true, split: null, prices, cells, ...extra };
 };
 await t('validateSheet: a good record has no problems', () => eq(L.validateSheet(mkSheet('a1', 'ali')), []));
 await t('validateSheet: rejects missing writer, bad id, wrong cell count, bad label, non-PNG crop', () => {
   ok(L.validateSheet(mkSheet('a1', '')).length > 0);
+  ok(L.validateSheet(mkSheet('a1', 'ali reza')).length > 0, 'writer alias with a space must be rejected');
+  ok(L.validateSheet(mkSheet('a1', 'ali', { consent: false })).length > 0, 'missing consent must be rejected');
   ok(L.validateSheet(mkSheet('../x', 'ali')).length > 0);
   const s = mkSheet('a1', 'ali'); s.cells.pop(); ok(L.validateSheet(s).length > 0);
   const s2 = mkSheet('a1', 'ali'); s2.cells[0].pieces[0].label = 'Z'; ok(L.validateSheet(s2).length > 0);
@@ -166,6 +175,13 @@ await t('server: delete moves to trash/ (nothing erased)', async () => {
   ok(fs.existsSync(path.join(tmp, 'images', sha + '.jpg')), 'image must stay');
 });
 await S.close();
+
+// ------------------------------------------------------------ private data must stay out of Git
+await t('private paths are recognised (photos, labels, model, fixtures) and public files are not', () => {
+  for (const p of ['samples/real1.jpg', 'training-data/sheets/a.json', 'tests/fixtures/IMG_1.jpg', 'tests/cells-out/x.json', 'js/digit-model.js', 'backup_original/hedayat-pwa-v1/x']) ok(isPrivatePath(p), p);
+  for (const p of ['tools/eval/evaluate.py', 'tests/label.mjs', 'tests/fixtures/price-sheet-table.png', 'docs/OCR-PLAN.md']) ok(!isPrivatePath(p), p);
+});
+await t('repository has no private file tracked or staged', () => { const r = checkRepo(root); eq(r.violations, []); });
 
 // ------------------------------------------------------------ no outgoing network in the tool
 await t('static check: tools/label contains no outgoing-network code or external URL', () => {

@@ -29,6 +29,7 @@ export function createLabelServer({ dataDir = path.join(ROOT, 'training-data') }
     '/label/label-logic.js': path.join(HERE, 'label-logic.js'),
     '/js/table-detect.js': path.join(ROOT, 'js', 'table-detect.js'),
     '/js/cell-cut.js': path.join(ROOT, 'js', 'cell-cut.js'),
+    '/js/price-groups.js': path.join(ROOT, 'js', 'price-groups.js'),
   };
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
   const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";

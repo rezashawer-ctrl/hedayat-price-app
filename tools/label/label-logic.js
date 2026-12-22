@@ -11,13 +11,15 @@
 // "figures" = the digits a human wrote left-to-right before the comma (e.g. 702 for 702,000). It is a
 // proposal used for auto-labelling; it is never forced on the segmentation.
 
+import { expectedFiguresFor } from '../../js/price-groups.js';
+
 export const VERSION = 1;
 export const CELLS = 24;
 export const DIGITS = '0123456789'.split('');
 export const PIECE_LABELS = [...DIGITS, 'comma', 'noise'];
 export const PIECE_FLAGS = ['glued', 'unreadable', 'struck'];
 export const CELL_FLAGS = ['unreadable', 'struck', 'glued', 'review'];
-export const PIECE_KINDS = ['digit', 'zero', 'comma', 'tail-zero', 'tail-mark', 'noise'];
+export const PIECE_KINDS = ['digit', 'zero', 'comma', 'separator-ambiguous', 'tail-zero', 'tail-mark', 'noise'];
 export const SPLITS = ['train', 'val', 'test'];
 
 const FA = '۰۱۲۳۴۵۶۷۸۹', AR = '٠١٢٣٤٥٦٧٨٩';
@@ -90,7 +92,9 @@ export function autoLabelCell(cell, price) {
   const figs = c.pieces.filter(isFigure);
   c.price = price || '';
   if (!price) { c.status = c.empty || !figs.length ? 'no-price' : 'unexpected-ink'; c.figures = ''; return c; }
-  const want = expectedFigures(price);
+  const hasSeparator = c.pieces.some((p) => p.kind === 'comma' || p.kind === 'separator-ambiguous');
+  const hasTail = c.pieces.some((p) => p.kind === 'tail-zero');
+  const want = expectedFiguresFor(price, { hasSeparator, hasTail });
   c.figures = want;
   if (c.empty || !figs.length) { c.status = 'missing-ink'; return c; }
   if (figs.length !== want.length) { c.status = 'count-mismatch'; return c; }
@@ -109,6 +113,14 @@ export function verifyCell(cell) {
   const c = JSON.parse(JSON.stringify(cell));
   for (const p of c.pieces) if (p.label !== null && p.label !== undefined) p.status = 'verified';
   c.status = 'verified';
+  return c;
+}
+
+/** Re-opens a cell for review: keeps the labels but marks them unverified (not trainable until confirmed again). */
+export function reopenCell(cell) {
+  const c = JSON.parse(JSON.stringify(cell));
+  for (const p of c.pieces) if (p.status === 'verified') p.status = 'auto';
+  c.status = 'unlabeled';
   return c;
 }
 
@@ -137,7 +149,7 @@ export function clearPieceLabel(cell, pieceIndex) { return setPieceLabel(cell, p
 
 /** Should this piece be used to train a digit classifier? Only verified, clean, single digits in a clean cell. */
 export function trainable(p, cell = null) {
-  if (cell && (cell.flags || []).some((f) => f === 'unreadable' || f === 'struck')) return false;
+  if (cell && (cell.flags || []).some((f) => f === 'unreadable' || f === 'struck' || f === 'review')) return false;
   return p.status === 'verified' && DIGITS.includes(p.label) && !p.flags.length;
 }
 
@@ -148,7 +160,9 @@ export function validateSheet(r) {
   if (r.version !== VERSION) e.push(`نسخه ساختار باید ${VERSION} باشد.`);
   if (typeof r.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(r.id)) e.push('شناسه فقط حروف لاتین، عدد، - و _ (حداکثر ۶۴).');
   if (typeof r.imageSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(r.imageSha256)) e.push('imageSha256 نامعتبر است.');
-  if (typeof r.writer !== 'string' || !r.writer.trim()) e.push('نام یا کد نویسنده الزامی است (برای جداسازی درست آموزش و آزمون).');
+  if (typeof r.writer !== 'string' || !r.writer.trim()) e.push('کد مستعار نویسنده الزامی است (برای جداسازی درست آموزش و آزمون).');
+  else if (!/^[^\s]{1,40}$/.test(r.writer.trim())) e.push('کد نویسنده باید یک شناسهٔ مستعار بدون فاصله و حداکثر ۴۰ نویسه باشد (نام واقعی ننویسید).');
+  if (r.consent !== true) e.push('رضایت صاحب تصویر برای استفاده در آموزش OCR ثبت نشده است (consent=true).');
   if (r.split != null && !SPLITS.includes(r.split)) e.push('split نامعتبر است.');
   if (!Array.isArray(r.prices) || r.prices.length !== CELLS || r.prices.some((p) => typeof p !== 'string' || !/^\d{0,10}$/.test(p))) e.push('prices باید ۲۴ رشته عددی باشد.');
   if (!Array.isArray(r.cells) || r.cells.length !== CELLS) e.push('cells باید ۲۴ مورد باشد.');
